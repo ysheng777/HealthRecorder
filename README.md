@@ -90,9 +90,10 @@
 
 安装包通过 GitHub Releases 分发，不随 Git 提交（仓库只保留源码、文档与校验值）：
 
-- [最新 Release（v1.1.1）](https://github.com/ysheng777/HealthRecorder/releases/latest)：`健康管理-v1.1.1-release.apk`（推荐，约 12.3 MB）、`健康管理-v1.1.1-debug.apk`（约 18.9 MB；包名带 `.debug`，可与 Release 共存）
+- [最新 Release（v1.1.1）](https://github.com/ysheng777/HealthRecorder/releases/latest)：`HealthRecorder-v1.1.1-release.apk`（推荐，约 12.3 MB）、`HealthRecorder-v1.1.1-debug.apk`（约 18.9 MB；包名带 `.debug`，可与 Release 共存）
 - [全部 Releases](https://github.com/ysheng777/HealthRecorder/releases)：含 v1.0.1 / v1.1.0 历史归档 APK 与 `SHA256SUMS.txt`
 - 校验值也可在仓库中查看：[dist/SHA256SUMS.txt](dist/SHA256SUMS.txt)
+> Release 附件文件名使用 ASCII（GitHub 会移除文件名中的中文字符）；`SHA256SUMS.txt` 中的名称与附件一致。
 
 安装前需允许「安装未知来源应用」；覆盖安装同签名的新版本会保留应用数据，卸载或清除数据会删除全部数据，升级前请先导出备份。
 
