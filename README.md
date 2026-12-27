@@ -144,7 +144,7 @@
 - [最新 Release（v1.1.2）](https://github.com/ysheng777/HealthRecorder/releases/latest)：
   - `HealthRecorder-v1.1.2-release.apk`（推荐，12,847,654 字节，约 12.3 MB；SHA-256 `55fda17c3772304b158b57776f3335160525838cfe379b5b48db6a3704b351fa`）
   - `HealthRecorder-v1.1.2-debug.apk`（19,631,823 字节，约 18.7 MB；包名带 `.debug`，可与 Release 共存；SHA-256 `00fac3cb7998f50378dab5a74ea83a1d2541fefb57b71d83d76f73f87e819fb4`）
-- [全部 Releases](https://github.com/ysheng777/HealthRecorder/releases)：含 [v1.1.2](https://github.com/ysheng777/HealthRecorder/releases/tag/v1.1.2)、[v1.1.1](https://github.com/ysheng777/HealthRecorder/releases/tag/v1.1.1) 正式 Release；v1.0.1 / v1.1.0 在 [archive-v1.0.1-v1.1.0 预发布归档](https://github.com/ysheng777/HealthRecorder/releases/tag/archive-v1.0.1-v1.1.0)
+- [全部 Releases](https://github.com/ysheng777/HealthRecorder/releases)：含 [v1.1.2](https://github.com/ysheng777/HealthRecorder/releases/tag/v1.1.2)、[v1.1.1](https://github.com/ysheng777/HealthRecorder/releases/tag/v1.1.1) 正式 Release；v1.0.1 / v1.1.0 在 [archive-v1.0.1-v1.1.0 历史归档](https://github.com/ysheng777/HealthRecorder/releases/tag/archive-v1.0.1-v1.1.0)（普通 Release，非最新）
 - 校验值也可在仓库中查看：[dist/SHA256SUMS.txt](dist/SHA256SUMS.txt)（8 个 APK 的完整 SHA-256；v1.1.2 Release 附同一校验文件）
 
 > Release 附件文件名使用 ASCII（GitHub 会移除文件名中的中文字符）；`SHA256SUMS.txt` 中的名称与附件一致。历史归档页的 `SHA256SUMS.txt` 保留当时版本（v1.0.1 / v1.1.0 / v1.1.1 共 6 个 APK）。
