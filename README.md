@@ -192,6 +192,8 @@ keyPassword=your-key-password
 | [验收记录 v1.1.0](docs/验收记录_v1.1.0.md) | 1.1.0 基线验收：X01–X72、附录 G、B41–B70 |
 | [验收截图](docs/验收截图/) | 67 张界面与验收截图（01–67） |
 | [示例文件](docs/示例文件/) | 备份 v2、Excel 导出、旧版备份 v1 示例 |
+| [发布说明 v1.1.1](docs/发布说明_v1.1.1.md) | 1.1.1 Release 说明（与 GitHub Release 正文一致） |
+| [发布说明 历史归档](docs/发布说明_历史归档_v1.0.1-v1.1.0.md) | v1.0.1 / v1.1.0 历史归档 APK 说明 |
 | [SHA256SUMS.txt](dist/SHA256SUMS.txt) | 6 个归档 APK 的 SHA-256 校验值 |
 
 验证摘要：
