@@ -365,8 +365,9 @@ class KeyEditViewModel(
 
     fun addOption(raw: String) {
         val state = _uiState.value
-        if (state.options.size >= MAX_OPTIONS) {
-            sendMessage("每个项目最多 200 个选项")
+        if (state.saving || state.deleting) return
+        if (state.options.size >= OptionManagement.MAX_OPTIONS) {
+            sendMessage("每个项目最多 ${OptionManagement.MAX_OPTIONS} 个选项")
             return
         }
         val error = validateOptionLabel(raw, state.options)
@@ -384,6 +385,7 @@ class KeyEditViewModel(
 
     fun renameOption(optionId: String, raw: String) {
         val state = _uiState.value
+        if (state.saving || state.deleting) return
         val index = state.options.indexOfFirst { it.id == optionId }
         if (index < 0) return
         val current = state.options[index]
@@ -424,7 +426,9 @@ class KeyEditViewModel(
     }
 
     fun confirmOptionRename() {
-        val confirm = _uiState.value.optionRenameConfirm ?: return
+        val state = _uiState.value
+        if (state.saving || state.deleting) return
+        val confirm = state.optionRenameConfirm ?: return
         _uiState.update { it.copy(optionRenameConfirm = null) }
         applyRename(confirm.optionId, confirm.newLabel)
     }
@@ -436,6 +440,7 @@ class KeyEditViewModel(
     /** Asks for confirmation (including historical usage) before disabling an option. */
     fun requestDisableOption(optionId: String) {
         val state = _uiState.value
+        if (state.saving || state.deleting) return
         val option = state.options.firstOrNull { it.id == optionId } ?: return
         if (option.disabled) return
         val usage = optionUsage[option.id] ?: 0
@@ -451,11 +456,13 @@ class KeyEditViewModel(
     }
 
     fun confirmDisableOption() {
-        val confirm = _uiState.value.optionDisableConfirm ?: return
-        _uiState.update { state ->
-            state.copy(
+        val state = _uiState.value
+        if (state.saving || state.deleting) return
+        val confirm = state.optionDisableConfirm ?: return
+        _uiState.update { current ->
+            current.copy(
                 optionDisableConfirm = null,
-                options = state.options.map { option ->
+                options = current.options.map { option ->
                     if (option.id == confirm.optionId) option.copy(disabled = true) else option
                 },
                 optionsError = null,
@@ -469,9 +476,11 @@ class KeyEditViewModel(
 
     /** Restoring an option needs no confirmation. */
     fun restoreOption(optionId: String) {
-        _uiState.update { state ->
-            state.copy(
-                options = state.options.map { option ->
+        val state = _uiState.value
+        if (state.saving || state.deleting) return
+        _uiState.update { current ->
+            current.copy(
+                options = current.options.map { option ->
                     if (option.id == optionId) option.copy(disabled = false) else option
                 },
                 optionsError = null,
@@ -513,22 +522,24 @@ class KeyEditViewModel(
     }
 
     fun confirmOptionDelete() {
-        val confirm = _uiState.value.optionDeleteConfirm ?: return
-        _uiState.update { state ->
+        val state = _uiState.value
+        if (state.saving || state.deleting) return
+        val confirm = state.optionDeleteConfirm ?: return
+        _uiState.update { current ->
             val updatedOptions = when {
                 confirm.usage > 0 -> {
                     // 被历史记录引用：不可删除；若仍启用则改为停用，保留历史可读。
                     if (confirm.enabled) {
-                        state.options.map { option ->
+                        current.options.map { option ->
                             if (option.id == confirm.optionId) option.copy(disabled = true) else option
                         }
                     } else {
-                        state.options
+                        current.options
                     }
                 }
-                else -> state.options.filterNot { it.id == confirm.optionId }
+                else -> current.options.filterNot { it.id == confirm.optionId }
             }
-            state.copy(
+            current.copy(
                 optionDeleteConfirm = null,
                 options = updatedOptions,
                 optionsError = null,
@@ -649,7 +660,7 @@ class KeyEditViewModel(
     }
 
     private fun validateOptions(options: List<OptionDraft>): String? {
-        if (options.size > MAX_OPTIONS) return "每个项目最多 200 个选项"
+        OptionManagement.optionCountError(options.size)?.let { return it }
         val labels = options.map { it.label.trim() }
         if (labels.any { it.isEmpty() }) return "请输入选项名称"
         if (labels.any { it.length > 20 }) return "选项名称最多 20 个字符"

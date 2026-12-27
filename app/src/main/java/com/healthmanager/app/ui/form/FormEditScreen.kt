@@ -186,7 +186,10 @@ fun FormEditScreen(
     val context = LocalContext.current
     var showDiscard by remember { mutableStateOf(false) }
     val requestBack: () -> Unit = {
-        if (state.dirty && state.savedId == null) showDiscard = true else onBack()
+        // Ignore back while a save is running so the save and navigation cannot race.
+        if (!state.saving) {
+            if (state.dirty && state.savedId == null) showDiscard = true else onBack()
+        }
     }
     BackHandler(enabled = true) { requestBack() }
 

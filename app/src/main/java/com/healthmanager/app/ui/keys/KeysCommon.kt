@@ -61,9 +61,6 @@ internal val AmberText = Color(0xFF95660F)
 
 internal val SoftCardBg = Color(0xFFF8FBFA)
 
-/** Maximum number of options one single/multi select key may hold (repository enforced). */
-internal const val MAX_OPTIONS = 200
-
 // ---------------------------------------------------------------------------
 // Record-time add mode (base single/multi select + dictionary extension projects)
 // ---------------------------------------------------------------------------

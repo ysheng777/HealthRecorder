@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.healthmanager.app.reminder.ReminderTime
 import com.healthmanager.app.reminder.SystemAlarm
+import com.healthmanager.app.reminder.SystemAlarmCopy
 import com.healthmanager.app.reminder.SystemAlarmLauncher
 import com.healthmanager.app.ui.theme.CardBg
 import com.healthmanager.app.ui.theme.MainText
@@ -37,11 +38,20 @@ import com.healthmanager.app.ui.theme.Primary
 import com.healthmanager.app.ui.theme.PrimaryDark
 import com.healthmanager.app.ui.theme.SecondaryText
 
-/** 一次「写入手机闹钟」请求：提醒名称、时间点列表与重复星期（来自列表卡片或编辑草稿）。 */
+/**
+ * 一次「写入手机闹钟」请求：提醒名称、时间点列表与重复星期（来自列表卡片或编辑草稿），
+ * 以及用于选择文案的保存/启用状态。
+ *
+ * @property saved 是否已保存到应用内：列表卡片恒为 true；编辑页新建草稿为 false，
+ *   编辑已保存提醒（含未保存修改的草稿）为 true。
+ * @property enabled 提醒当前是否启用：列表卡片取已保存提醒的状态；编辑页取草稿开关。
+ */
 data class SystemAlarmRequest(
     val name: String,
     val times: List<String>,
     val weekdays: Set<Int>,
+    val saved: Boolean,
+    val enabled: Boolean,
 )
 
 /**
@@ -49,8 +59,12 @@ data class SystemAlarmRequest(
  *
  * - 展示将要预填的时间、重复、名称与限制说明；
  * - 多个时间点时逐个选择（一次写入一个，因为系统时钟 App 每次只能预填一个闹钟）；
- * - 确认后通过 [SystemAlarmLauncher] 打开系统时钟 App，由用户确认保存；
- * - 不修改应用内提醒与调度；应用内通知提醒仍照常发送。
+ * - 确认后通过 [SystemAlarmLauncher] 打开系统时钟 App 界面（`EXTRA_SKIP_UI=false`）；
+ *   是否自动保存或需确认保存、是否采用重复/标签由时钟 App 决定（AOSP DeskClock 实测自动保存，
+ *   厂商兼容性未验证），写入结果以时钟 App 显示为准；
+ * - 不修改应用内提醒与调度；限制说明由 [SystemAlarmCopy.dialogLimitation] 按
+ *   [SystemAlarmRequest.saved] / [SystemAlarmRequest.enabled] 分三态输出，不对停用提醒或
+ *   未保存草稿承诺应用内通知。
  */
 @Composable
 fun SystemAlarmWriteDialog(
@@ -61,6 +75,10 @@ fun SystemAlarmWriteDialog(
     var selectedTime by remember(request) { mutableStateOf(request.times.firstOrNull()) }
     val repeatText = ReminderTime.repeatSummary(request.weekdays)
     val messageText = SystemAlarm.messageFor(request.name)
+    val limitationText = SystemAlarmCopy.dialogLimitation(
+        saved = request.saved,
+        enabled = request.enabled,
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -134,7 +152,7 @@ fun SystemAlarmWriteDialog(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "说明：应用内提醒仍会照常通知；写入的系统闹钟由时钟 App 管理，之后修改或删除本应用提醒不会自动同步；部分手机的时钟 App 可能不支持预填重复星期，请在时钟 App 中核对。",
+                    text = limitationText,
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText,
                 )

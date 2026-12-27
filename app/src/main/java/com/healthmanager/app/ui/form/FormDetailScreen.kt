@@ -113,9 +113,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+
+/**
+ * LazyColumn items rendered before the first record card when records are shown (PRD v1.2 5.4.2):
+ * ① info bar (always) ② search box ③ date-filter chips ④ result count / copy row. Used to turn a
+ * record index into a LazyColumn item index for highlight scrolling.
+ */
+private const val RECORD_LIST_PREFIX_ITEMS = 4
+
+/** How long a pending highlight waits for the just-saved record to appear in the records flow. */
+private const val HIGHLIGHT_LOAD_TIMEOUT_MS = 2_000L
 
 enum class DateRangePreset { ALL, TODAY, DAYS_7, DAYS_30, CUSTOM }
 
@@ -142,6 +154,8 @@ data class FormDetailUiState(
     val drugs: List<DrugEntity> = emptyList(),
     val totalRecords: Int = 0,
     val visibleRecords: List<RecordCardUi> = emptyList(),
+    /** IDs of every record in the form, ignoring the current search/date filter. */
+    val allRecordIds: Set<String> = emptySet(),
     val filter: FormFilter = FormFilter(),
     val highlightId: String? = null,
     val error: String? = null,
@@ -231,6 +245,7 @@ class FormDetailViewModel(app: Application, private val formId: String) : Androi
             drugs = data.drugs,
             totalRecords = data.records.size,
             visibleRecords = filtered,
+            allRecordIds = data.records.mapTo(HashSet()) { it.id },
             filter = filter,
             highlightId = highlight,
         )
@@ -287,19 +302,31 @@ class FormDetailViewModel(app: Application, private val formId: String) : Androi
         _state.value = _state.value.copy(error = null)
     }
 
-    /** Apply pending highlight; clear filters if the record would be hidden. */
+    /**
+     * Requests highlight for a record that was just saved (PRD v1.2 5.4.2 / v1.3 7.5.2).
+     *
+     * A freshly opened form detail may still be on its first emission and the Room records flow can
+     * deliver the just-saved row a moment after navigation returns, so wait until the form and the
+     * record are loaded. Only when the record would be hidden by the current keyword/date filter
+     * are the filters cleared (restoring 「全部」); otherwise they are kept.
+     */
     fun applyHighlightIfNeeded(recordId: String) {
-        val current = _state.value
-        val card = current.visibleRecords.firstOrNull { it.record.id == recordId }
-            ?: current.visibleRecords.firstOrNull { false }
-        val existsAll = current.form != null
-        if (!existsAll) return
-        // Determine whether the record is currently hidden by filters.
-        val hiddenByFilter = current.visibleRecords.none { it.record.id == recordId }
-        if (hiddenByFilter) {
-            filterState.value = FormFilter()
+        viewModelScope.launch {
+            val loaded = withTimeoutOrNull(HIGHLIGHT_LOAD_TIMEOUT_MS) {
+                state.first { st ->
+                    !st.loading && (st.form == null || st.allRecordIds.contains(recordId))
+                }
+                true
+            } ?: false
+            if (!loaded) return@launch
+            val current = _state.value
+            if (current.form == null) return@launch
+            if (current.visibleRecords.none { it.record.id == recordId }) {
+                // The new record is hidden by the current keyword/date filter: restore 「全部」.
+                filterState.value = FormFilter()
+            }
+            highlightState.value = recordId
         }
-        highlightState.value = recordId
     }
 
     fun clearHighlight() {
@@ -355,16 +382,24 @@ fun FormDetailScreen(
     }
 
     LaunchedEffect(highlightRecordId) {
-        if (highlightRecordId != null) {
-            vm.applyHighlightIfNeeded(highlightRecordId)
-            onHighlightConsumed()
-        }
+        val id = highlightRecordId ?: return@LaunchedEffect
+        // The view model owns the pending request (it waits for the form/record to load and clears
+        // filters only if the record would be hidden), so the navigation target can be released now.
+        vm.applyHighlightIfNeeded(id)
+        onHighlightConsumed()
     }
-    LaunchedEffect(state.highlightId, state.visibleRecords) {
+    LaunchedEffect(state.highlightId, state.visibleRecords, state.hasUsableKeys) {
         val id = state.highlightId ?: return@LaunchedEffect
+        if (!state.hasUsableKeys) {
+            // Records are not rendered when the form has no usable project; don't keep a highlight
+            // pending that would otherwise fire on a later visit.
+            vm.clearHighlight()
+            return@LaunchedEffect
+        }
         val index = state.visibleRecords.indexOfFirst { it.record.id == id }
         if (index >= 0) {
-            listState.animateScrollToItem(index + 1)
+            // Record cards follow the fixed prefix items; see RECORD_LIST_PREFIX_ITEMS.
+            listState.animateScrollToItem(RECORD_LIST_PREFIX_ITEMS + index)
             delay(2200)
             vm.clearHighlight()
         }

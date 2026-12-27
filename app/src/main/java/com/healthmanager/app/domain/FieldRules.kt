@@ -9,6 +9,8 @@ object FieldRules {
     private val numberRegex = Regex("""^-?\d+(\.\d{1,2})?$""")
     private val quantityRegex = Regex("""^\d+(\.\d{1,2})?$""")
     private val timeRegex = Regex("""^([01]\d|2[0-3]):[0-5]\d$""")
+    /** 文本字段中允许的换行符（\n、\r）之外的控制字符：\t、0x00–0x09、0x0B、0x0C、0x0E–0x1F、0x7F。 */
+    private val illegalTextControl = Regex("""[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F]""")
     val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
     fun parseNumber(text: String): Double? {
@@ -73,12 +75,26 @@ object FieldRules {
         return null
     }
 
+    /**
+     * 文本字段内容错误（不含空值/必填判断）：返回错误后缀（如「不能换行」）或 null。
+     * - 多行文本保留 \n、\r 换行；单行文本含换行时报「不能换行」；
+     * - 两类文本都拒绝其他控制字符（如 \t、0x7F），报「不能包含控制字符」；
+     * - 长度按去除首尾空白后计算（单行 200 / 多行 500 由调用方传入）。
+     * 名称类校验仍使用 [Naming.hasControlChars]（名称不允许任何换行/控制字符）。
+     */
+    fun textContentError(raw: String, maxLen: Int, multiline: Boolean): String? {
+        val hasLineBreak = raw.contains('\n') || raw.contains('\r')
+        return when {
+            !multiline && hasLineBreak -> "不能换行"
+            illegalTextControl.containsMatchIn(raw) -> "不能包含控制字符"
+            raw.trim().length > maxLen -> "最多 $maxLen 个字符"
+            else -> null
+        }
+    }
+
     fun validateRequiredText(raw: String, maxLen: Int, multiline: Boolean, label: String): String? {
-        if (Naming.hasControlChars(raw)) return "${label}不能包含控制字符"
-        if (!multiline && (raw.contains('\n') || raw.contains('\r'))) return "${label}不能换行"
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "请填写$label"
-        if (trimmed.length > maxLen) return "${label}最多 $maxLen 个字符"
+        textContentError(raw, maxLen, multiline)?.let { return "$label$it" }
+        if (raw.trim().isEmpty()) return "请填写$label"
         return null
     }
 }

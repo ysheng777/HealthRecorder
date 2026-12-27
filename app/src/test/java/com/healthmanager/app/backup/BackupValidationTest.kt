@@ -952,4 +952,134 @@ class BackupValidationTest {
         assertEquals("2026-12-26T08:30:45.123+08:00", (withMillis.records.first { it.id == Fixtures.R_BP_1 }.values[Fixtures.K_BP_TIME] as FieldValue.DateTime).value)
         // 数值历史值超出当前键范围、未来时间、文本超长等均通过（动态规则不追溯）——见其他用例
     }
+
+    // ---- v1 legacy contract (M2) + option limit (M1) ----------------------
+
+    /**
+     * 最小合法 v1 备份：1 个表单 + 1 个单选项目（含 [optionCount] 个选项） + 可选额外项目/记录。
+     * 用于验证 v1 契约（无类型库/扩展项目）与选项数量上限。
+     */
+    private fun validV1(
+        optionCount: Int = 1,
+        extraKeys: List<JsonObject> = emptyList(),
+        recordValues: JsonObject? = null,
+    ): JsonObject {
+        val options = (0 until optionCount).map { i ->
+            obj("id" to jsonStr("v1-opt-$i"), "label" to jsonStr("选项$i"))
+        }
+        val keys = ArrayList<JsonElement>()
+        keys.add(
+            obj(
+                "id" to jsonStr("v1-key"),
+                "name" to jsonStr("状态"),
+                "type" to jsonStr(KeyTypes.SINGLE_SELECT),
+                "required" to jsonBool(false),
+                "options" to JsonArray(options),
+            )
+        )
+        keys.addAll(extraKeys)
+        val form = obj(
+            "id" to jsonStr("v1-form"),
+            "name" to jsonStr("旧表单"),
+            "icon" to jsonStr("form"),
+            "timeKeyId" to jsonNull(),
+            "createdAt" to jsonStr("2026-12-20T09:00:00.000+08:00"),
+            "updatedAt" to jsonStr("2026-12-20T09:00:00.000+08:00"),
+            "keys" to JsonArray(keys),
+            "drugs" to JsonArray(emptyList()),
+            "combos" to JsonArray(emptyList()),
+        )
+        val records = if (recordValues == null) {
+            JsonArray(emptyList())
+        } else {
+            JsonArray(
+                listOf(
+                    obj(
+                        "id" to jsonStr("v1-rec"),
+                        "formId" to jsonStr("v1-form"),
+                        "createdAt" to jsonStr("2026-12-26T10:00:00.000+08:00"),
+                        "updatedAt" to jsonStr("2026-12-26T10:00:00.000+08:00"),
+                        "values" to recordValues,
+                    )
+                )
+            )
+        }
+        return obj(
+            "format" to jsonStr("health-manager-backup"),
+            "formatVersion" to jsonNum(1),
+            "scope" to jsonStr("all"),
+            "includesData" to jsonBool(true),
+            "exportedAt" to jsonStr("2026-12-26T10:30:00.000+08:00"),
+            "appVersion" to jsonStr("1.0.1"),
+            "forms" to JsonArray(listOf(form)),
+            "records" to records,
+            "reminders" to JsonArray(emptyList()),
+        )
+    }
+
+    @Test
+    fun v1BackupAcceptsOnlyBaseAndDrugTypesAndRejectsExtension() {
+        // 合法 v1 基线仍通过（v1 契约：单选/多选统一 addMode=save，无类型库/扩展/临时值）。
+        val baseline = accept(validV1())
+        assertEquals(1, baseline.forms.size)
+        assertEquals(KeyTypes.SINGLE_SELECT, baseline.forms.single().keys.single().type)
+        assertEquals("save", baseline.forms.single().keys.single().addMode)
+        assertTrue(baseline.extensionTypes.isEmpty())
+
+        // M2：v1 契约无类型库/扩展项目 → type=extension 必须被拒绝，错误沿用 6 种基础/内置类型文案。
+        val extKey = obj(
+            "id" to jsonStr("v1-ext"),
+            "name" to jsonStr("扩展项目"),
+            "type" to jsonStr(KeyTypes.EXTENSION),
+            "required" to jsonBool(false),
+        )
+        reject(
+            validV1(extraKeys = listOf(extKey)),
+            "type 非法",
+            "extension",
+            "number/text/datetime/single_select/multi_select/drug_items",
+        )
+
+        // 记录 values 引用该扩展项目：同样被拒（类型校验失败后不会进入映射）。
+        val extReferenced = validV1(
+            extraKeys = listOf(extKey),
+            recordValues = obj("v1-ext" to JsonArray(emptyList())),
+        )
+        reject(extReferenced, "type 非法", "extension")
+
+        // 拒绝时整份导入不写入任何数据（parseImport 抛错，Store 保持为空）。
+        val store = FakeBackupStore()
+        val manager = BackupManager.forStore(store, appVersion = "1.1.2", clock = { Fixtures.FIXED_NOW })
+        expectBackupError { manager.parseImport(extReferenced.toBytes()) }
+        assertTrue(store.data.forms.isEmpty())
+        assertTrue(store.data.keys.isEmpty())
+        assertTrue(store.data.options.isEmpty())
+        assertTrue(store.data.records.isEmpty())
+        assertEquals(0, store.insertCalls)
+    }
+
+    @Test
+    fun optionCountLimitIsEnforcedForV1AndV2Backups() {
+        // v1：每项目最多 200 个选项（含停用）；201 拒绝、200 通过。
+        reject(validV1(optionCount = 201), "选项数量超过上限", "每个项目最多 200 个选项", "201")
+        val v1Exactly200 = accept(validV1(optionCount = 200))
+        assertEquals(200, v1Exactly200.forms.single().keys.single().options.size)
+
+        // v2：保留原 4 个选项（记录仍有引用），再扩充到 200/201。
+        fun tagOptionsWithCount(count: Int): JsonArray {
+            val existing = tagOptions().toList()
+            val extra = (existing.size until count).map { i ->
+                obj("id" to jsonStr("o-extra-$i"), "label" to jsonStr("扩展$i"))
+            }
+            return JsonArray(existing + extra)
+        }
+        reject(
+            base.updateKey(2, 2) { it.with("options", tagOptionsWithCount(201)) },
+            "选项数量超过上限",
+            "每个项目最多 200 个选项",
+            "201",
+        )
+        val v2Exactly200 = accept(base.updateKey(2, 2) { it.with("options", tagOptionsWithCount(200)) })
+        assertEquals(200, v2Exactly200.forms[2].keys[2].options.size)
+    }
 }

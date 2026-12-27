@@ -3,6 +3,7 @@ package com.healthmanager.app.ui.record
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -55,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,13 +100,21 @@ import com.healthmanager.app.ui.theme.Primary
 import com.healthmanager.app.ui.theme.PrimaryDark
 import com.healthmanager.app.ui.theme.PrimarySoft
 import com.healthmanager.app.ui.theme.SecondaryText
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class ErrorAnchor(val index: Int, val rowId: String? = null)
 
 /**
+ * One-shot request for the drug section to bring its first errored row into view after a failed
+ * save: the error tick that triggered it plus the drug row ID to reveal.
+ */
+private data class DrugRevealRequest(val errorTick: Int, val rowId: String)
+
+/**
  * Index (in LazyColumn order) of the first error to focus after a failed save, or null.
- * [ErrorAnchor.rowId] is set when the first error belongs to an extension row, so only that row
- * reveals its first errored field after the list scrolls to it.
+ * [ErrorAnchor.rowId] is set when the first error belongs to an extension row or a drug row, so
+ * only that row reveals its first errored field after the list scrolls to the section.
  */
 private fun firstErrorAnchor(state: RecordEditUiState, hasCopyBanner: Boolean): ErrorAnchor? {
     var index = 0
@@ -140,7 +152,14 @@ private fun firstErrorAnchor(state: RecordEditUiState, hasCopyBanner: Boolean): 
                         (key.type == KeyTypes.DRUG_ITEMS && state.rowErrors.isNotEmpty())
                     )
             ) {
-                firstError = ErrorAnchor(keyIndex)
+                // Drug rows all live in one tall LazyColumn item; point at the first errored row so
+                // the row itself can be brought into view after the section header scroll.
+                val firstRowId = if (key.type == KeyTypes.DRUG_ITEMS) {
+                    state.draft.drugRows.firstOrNull { state.rowErrors.containsKey(it.id) }?.id
+                } else {
+                    null
+                }
+                firstError = ErrorAnchor(keyIndex, firstRowId)
             }
         }
     }
@@ -181,8 +200,12 @@ fun RecordEditScreen(
     var extensionPicker by remember { mutableStateOf<ExtensionPickerTarget?>(null) }
     var fixedPicker by remember { mutableStateOf<FixedPickerTarget?>(null) }
     var savedHandled by remember { mutableStateOf(false) }
+    // Set once the list has scrolled to the first errored section when that section is the drug
+    // table, so the first errored drug row can reveal itself inside the tall section item.
+    var drugRevealRequest by remember { mutableStateOf<DrugRevealRequest?>(null) }
     val copyBannerShown = state.isCopy && state.copySourceMs != null
-    val revealRowId = firstErrorAnchor(state, copyBannerShown)?.rowId
+    val errorAnchor = firstErrorAnchor(state, copyBannerShown)
+    val revealRowId = errorAnchor?.rowId
 
     OnResume { vm.refreshDictionary() }
 
@@ -196,7 +219,8 @@ fun RecordEditScreen(
         val id = state.savedRecordId
         if (id != null && !savedHandled) {
             savedHandled = true
-            if (state.isEdit) Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+            // PRD v1.2 5.4.2: creating a record confirms the save just like editing does.
+            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
             onSaved(id, recordId == null)
         }
     }
@@ -204,19 +228,33 @@ fun RecordEditScreen(
         if (state.errorTick == 0) return@LaunchedEffect
         val anchor = firstErrorAnchor(state, copyBannerShown) ?: return@LaunchedEffect
         listState.animateScrollToItem(anchor.index.coerceAtLeast(0))
+        // Drug rows share one tall LazyColumn item: now that the section is on screen, let the first
+        // errored row bring itself into view (row-level requester in DrugSection).
+        val drugRowId = anchor.rowId?.takeIf { id -> state.draft.drugRows.any { it.id == id } }
+        if (drugRowId != null) {
+            drugRevealRequest = DrugRevealRequest(state.errorTick, drugRowId)
+        }
     }
 
+    // While a save is running (or has completed and navigation is pending), ignore back and
+    // navigation entries so the save cannot race navigation or land on the wrong page.
     val requestBack: () -> Unit = {
-        if (state.dirty && state.savedRecordId == null) showDiscard = true else onBack()
+        if (!state.saving && state.savedRecordId == null) {
+            if (state.dirty) showDiscard = true else onBack()
+        }
     }
     val openDrugs: () -> Unit = {
-        if (state.dirty && state.savedRecordId == null) showDrugsDiscard = true else onOpenDrugs()
+        if (!state.saving && state.savedRecordId == null) {
+            if (state.dirty) showDrugsDiscard = true else onOpenDrugs()
+        }
     }
     val openProjectEdit: (String) -> Unit = { keyId ->
-        when {
-            onOpenProjectEdit == null -> showProjectEditTip = true
-            state.dirty && state.savedRecordId == null -> pendingProjectEditKeyId = keyId
-            else -> onOpenProjectEdit.invoke(keyId)
+        if (!state.saving && state.savedRecordId == null) {
+            when {
+                onOpenProjectEdit == null -> showProjectEditTip = true
+                state.dirty -> pendingProjectEditKeyId = keyId
+                else -> onOpenProjectEdit.invoke(keyId)
+            }
         }
     }
     BackHandler(enabled = true) { requestBack() }
@@ -484,6 +522,8 @@ fun RecordEditScreen(
                             KeyTypes.DRUG_ITEMS -> DrugSection(
                                 key = key,
                                 state = state,
+                                revealRequest = drugRevealRequest,
+                                onRevealHandled = { drugRevealRequest = null },
                                 onUseCombo = { comboDialog = true },
                                 onPickDrug = { rowId -> pickerRowId = rowId },
                                 onQuantity = vm::setQuantity,
@@ -537,7 +577,7 @@ fun RecordEditScreen(
             danger = true,
             onConfirm = {
                 pendingProjectEditKeyId = null
-                onOpenProjectEdit?.invoke(keyId)
+                if (!state.saving && state.savedRecordId == null) onOpenProjectEdit?.invoke(keyId)
             },
             onDismiss = { pendingProjectEditKeyId = null },
         )
@@ -913,10 +953,13 @@ private fun BasicOptionSummaryBlock(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrugSection(
     key: KeyEntity,
     state: RecordEditUiState,
+    revealRequest: DrugRevealRequest?,
+    onRevealHandled: () -> Unit,
     onUseCombo: () -> Unit,
     onPickDrug: (String) -> Unit,
     onQuantity: (String, String) -> Unit,
@@ -929,6 +972,30 @@ private fun DrugSection(
     val drugById = state.drugs.associateBy { it.id }
     val rows = state.draft.drugRows
     val error = state.errors[key.id]
+    // All drug rows live in one tall LazyColumn item. The first errored row owns a requester so it
+    // can bring itself into view once the list has scrolled to this section (PRD v1.2 5.3 / v1.3
+    // 7.3); the header summary below is the fallback when that row is still off screen.
+    val firstErrorRowId = rows.firstOrNull { state.rowErrors.containsKey(it.id) }?.id
+    val firstErrorRowNumber = rows.indexOfFirst { state.rowErrors.containsKey(it.id) }
+    val revealRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(revealRequest) {
+        val request = revealRequest ?: return@LaunchedEffect
+        // Consume the one-shot request first so scrolling the section away and back (which disposes
+        // and recomposes this item) cannot repeat the reveal.
+        onRevealHandled()
+        if (request.errorTick != state.errorTick || request.rowId != firstErrorRowId) {
+            return@LaunchedEffect
+        }
+        scope.launch {
+            // The list-level scroll to the section has finished; let layout settle, then reveal the
+            // exact errored row (retry once in case the first request landed before layout).
+            delay(120)
+            revealRequester.bringIntoView()
+            delay(300)
+            revealRequester.bringIntoView()
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -960,6 +1027,17 @@ private fun DrugSection(
                 }
             }
         }
+        if (state.rowErrors.isNotEmpty()) {
+            Text(
+                "有 ${state.rowErrors.size} 行需修正" +
+                    if (firstErrorRowNumber >= 0) "，首错在第 ${firstErrorRowNumber + 1} 行" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = Danger,
+            )
+        }
+        error?.let {
+            Text(it, color = Danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 4.dp))
+        }
         if (state.drugs.isEmpty()) {
             Surface(color = AmberSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp)) {
@@ -968,14 +1046,19 @@ private fun DrugSection(
                 }
             }
         }
-        rows.forEach { row ->
+        rows.forEachIndexed { rowIndex, row ->
             val drug = row.drugId?.let { drugById[it] }
             val rowError = state.rowErrors[row.id]
+            val isRevealTarget = row.id == firstErrorRowId
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color.White,
                 border = BorderStroke(1.dp, if (rowError != null) Danger else DividerColor),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (isRevealTarget) {
+                    Modifier.fillMaxWidth().bringIntoViewRequester(revealRequester)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
             ) {
                 Column(Modifier.padding(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1022,7 +1105,12 @@ private fun DrugSection(
                             )
                         }
                         IconButton(onClick = { onRemove(row.id) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Filled.Delete, contentDescription = "删除药品行", tint = SecondaryText, modifier = Modifier.size(17.dp))
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "删除第 ${rowIndex + 1} 行药品",
+                                tint = SecondaryText,
+                                modifier = Modifier.size(17.dp),
+                            )
                         }
                     }
                     rowError?.let {
@@ -1052,9 +1140,6 @@ private fun DrugSection(
                     }
                 }
             }
-        }
-        error?.let {
-            Text(it, color = Danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 4.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(

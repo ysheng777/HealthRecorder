@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.healthmanager.app.data.db.KeyEntity
 import com.healthmanager.app.data.db.OptionEntity
 import com.healthmanager.app.domain.KeyTypes
+import com.healthmanager.app.domain.OptionManagement
 
 /**
  * Record-page picker for a basic single/multi-select project (PRD 6.3).
@@ -57,7 +58,10 @@ fun OptionPickerDialog(
 ) {
     val isMulti = key.type == KeyTypes.MULTI_SELECT
     val mode = optionAddMode(key)
-    val canAdd = mode != "forbid"
+    // M1：save 模式受每项目 200 个选项上限约束；temp 仅保存到当前记录、不写入项目配置，
+    // 不受选项数上限限制；forbid 始终不允许新增。
+    val saveLimitReached = mode == "save" && options.size >= OptionManagement.MAX_OPTIONS
+    val canAdd = mode != "forbid" && !saveLimitReached
     val enabledOptions = remember(options) { options.filter { !it.disabled } }
     val currentTemp = selectedSingleTemp?.trim()?.takeIf { it.isNotEmpty() }
     val currentSavedOption = if (isMulti) null else selectedSingle?.let { id -> options.firstOrNull { it.id == id } }
@@ -119,10 +123,14 @@ fun OptionPickerDialog(
         enabledOptions.isEmpty() && options.isEmpty() ->
             if (mode == "forbid") "还没有选项，请先在项目编辑中添加" else "还没有选项，可直接新增选项"
         enabledOptions.isEmpty() ->
-            if (mode == "forbid") "没有可选选项，请先在项目编辑中添加或恢复" else "没有可选选项，可直接新增选项"
+            if (mode == "forbid" || saveLimitReached) {
+                "没有可选选项，请先在项目编辑中添加或恢复"
+            } else {
+                "没有可选选项，可直接新增选项"
+            }
         else -> null
     }
-    val showGoEdit = mode == "forbid" && enabledOptions.isEmpty()
+    val showGoEdit = (mode == "forbid" || saveLimitReached) && enabledOptions.isEmpty()
     val canClearSingle = !isMulti && !key.required && (selectedSingle != null || currentTemp != null)
     val showSearch = options.size + tempCount > 5 || query.isNotBlank()
     val addButtonText = buildString {
@@ -337,7 +345,13 @@ fun OptionPickerDialog(
                             TextButton(onClick = onClearSingle) { Text("清除选择") }
                         }
                     }
-                    PickerModeHint(optionModeHint(mode))
+                    PickerModeHint(
+                        if (saveLimitReached) {
+                            "每个项目最多 ${OptionManagement.MAX_OPTIONS} 个选项；已达到上限，记录时不能新增，请先在项目编辑中调整。"
+                        } else {
+                            optionModeHint(mode)
+                        },
+                    )
                 } else {
                     PickerAddPanel(
                         title = "新增选项",

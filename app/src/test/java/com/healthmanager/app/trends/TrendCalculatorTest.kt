@@ -1489,6 +1489,84 @@ class TrendCalculatorTest {
         assertEquals(listOf(0, 0, 1, 2, 1), chart.entries.map { it.position })
     }
 
+    @Test
+    fun `distribution keeps saved ids untrimmed so padded and whitespace-only ids still count`() {
+        // L4：保存项 ID 按原始值精确匹配，不 trim；" o1 " / " " / "  " 等合法非空 ID 不应漏计，
+        // 且 "o1" 不会被误并入 " o1 " 的桶。
+        val selKey = key("sel", "状态", KeyTypes.SINGLE_SELECT, position = 1)
+        val mselKey = key("msel", "症状", KeyTypes.MULTI_SELECT, position = 2)
+        val drugKey = key("drugs", "药品明细", KeyTypes.DRUG_ITEMS, position = 3)
+        val ext = extKey("ext", "带空格条目", position = 4)
+        val keys = listOf(timeKey, selKey, mselKey, drugKey, ext)
+        val options = listOf(
+            option(" o1 ", "带空格", 0, keyId = "sel"),
+            option(" ", "仅空格", 1, keyId = "sel"),
+            option(" m1 ", "多选带空格", 0, keyId = "msel"),
+            option("  ", "多选仅空格", 1, keyId = "msel"),
+        )
+        val drugs = listOf(drug(" d1 ", "带空格药", 0))
+        val items = listOf(item(" i1 ", "带空格条目", 0, projectId = "ext"))
+        val records = listOf(
+            dateRec(
+                "r1", LocalDate.of(2026, 12, 20),
+                extra = mapOf(
+                    "sel" to FieldValue.Single(" o1 "),
+                    "msel" to FieldValue.Multi(listOf(" m1 ")),
+                    "drugs" to FieldValue.Drugs(listOf(DrugItemValue(" d1 ", 1.0))),
+                    "ext" to extRows(row(itemId = " i1 ", qty = 1.0)),
+                ),
+            ),
+            dateRec(
+                "r2", LocalDate.of(2026, 12, 21),
+                extra = mapOf(
+                    "sel" to FieldValue.Single(" "),
+                    "msel" to FieldValue.Multi(listOf("  ")),
+                    "drugs" to FieldValue.Drugs(listOf(DrugItemValue(" d1 ", 1.0))),
+                    "ext" to extRows(row(itemId = " i1 ", qty = 1.0)),
+                ),
+            ),
+            dateRec("r3", LocalDate.of(2026, 12, 22), extra = mapOf("sel" to FieldValue.Single("o1"))),
+            dateRec("r4", LocalDate.of(2026, 12, 23)),
+        )
+        val sc = scope(records, keys, options = options, drugs = drugs, projectItems = items)
+
+        // 单选：两个保存项 ID 各计 1；r3 的 "o1" 是未知 ID，计入有值记录但不并入 " o1 " 桶。
+        val single = TrendCalculator.distribution(sc, TrendRange.LAST_30, "sel")
+        assertEquals(listOf(" o1 ", " "), single.entries.map { it.id })
+        assertEquals(listOf("带空格", "仅空格"), single.entries.map { it.label })
+        assertEquals(listOf(1, 1), single.entries.map { it.count })
+        assertEquals(listOf(0, 1), single.entries.map { it.position })
+        assertEquals(2, single.totalCount)
+        assertEquals(3, single.valuedRecordCount)
+        assertEquals(4, single.totalRecordCount)
+
+        // 多选：带空格 ID 与仅空格 ID 均精确命中。
+        val multi = TrendCalculator.distribution(sc, TrendRange.LAST_30, "msel")
+        assertEquals(listOf(" m1 ", "  "), multi.entries.map { it.id })
+        assertEquals(listOf("多选带空格", "多选仅空格"), multi.entries.map { it.label })
+        assertEquals(listOf(1, 1), multi.entries.map { it.count })
+        assertEquals(2, multi.totalCount)
+        assertEquals(2, multi.valuedRecordCount)
+
+        // 药品明细：drugId 不 trim，带空格 ID 命中药品字典。
+        val drugChart = TrendCalculator.distribution(sc, TrendRange.LAST_30, "drugs")
+        assertTrue(drugChart.isDrug)
+        assertEquals(listOf(" d1 "), drugChart.entries.map { it.id })
+        assertEquals(listOf("带空格药"), drugChart.entries.map { it.label })
+        assertEquals(listOf(2), drugChart.entries.map { it.count })
+        assertEquals(2, drugChart.totalCount)
+        assertEquals(2, drugChart.valuedRecordCount)
+
+        // 扩展字典条目：itemId 不 trim，带空格 ID 命中项目字典条目。
+        val extChart = TrendCalculator.distribution(sc, TrendRange.LAST_30, "ext")
+        assertTrue(extChart.isExtension)
+        assertEquals(listOf(" i1 "), extChart.entries.map { it.id })
+        assertEquals(listOf("带空格条目"), extChart.entries.map { it.label })
+        assertEquals(listOf(2), extChart.entries.map { it.count })
+        assertEquals(2, extChart.totalCount)
+        assertEquals(2, extChart.valuedRecordCount)
+    }
+
     // ------------------------------------------------------------------
     // v1.3: extension item distribution (X55, B69)
     // ------------------------------------------------------------------

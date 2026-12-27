@@ -95,6 +95,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.healthmanager.app.domain.FieldRules
 import com.healthmanager.app.reminder.ReminderTime
+import com.healthmanager.app.reminder.SystemAlarmCopy
 import com.healthmanager.app.ui.theme.CardBg
 import com.healthmanager.app.ui.theme.Danger
 import com.healthmanager.app.ui.theme.DangerSoft
@@ -288,6 +289,10 @@ fun ReminderEditScreen(reminderId: String?, onBack: () -> Unit) {
                             name = state.name,
                             times = state.times,
                             weekdays = state.weekdays,
+                            // 编辑已保存提醒（含未保存修改的草稿）在应用内已存在；新建草稿尚未保存。
+                            saved = state.isEdit,
+                            // 应用内通知当前按已保存的启用状态运行；草稿里的开关改动需保存后才生效。
+                            enabled = state.initialDraft?.enabled ?: state.enabled,
                         )
                     },
                     onDelete = viewModel::requestDelete,
@@ -463,6 +468,8 @@ private fun EditFormContent(
             enabled = state.times.isNotEmpty() && state.weekdays.isNotEmpty() &&
                 !state.saving && !state.deleting,
             missingSetup = state.times.isEmpty() || state.weekdays.isEmpty(),
+            saved = state.isEdit,
+            reminderEnabled = state.initialDraft?.enabled ?: state.enabled,
             onClick = onWriteAlarmClick,
         )
         EnabledSection(
@@ -941,12 +948,17 @@ private fun EnabledSection(
 private fun SystemAlarmSection(
     enabled: Boolean,
     missingSetup: Boolean,
+    saved: Boolean,
+    reminderEnabled: Boolean,
     onClick: () -> Unit,
 ) {
     FormCard {
         SectionTitle(title = "手机闹钟", icon = Icons.Outlined.Alarm)
         Text(
-            text = "可把本提醒写入手机系统时钟，到点由时钟 App 响铃。写入结果以时钟 App 显示为准（部分时钟 App 会自动写入，部分需确认保存）；应用内通知提醒仍照常发送，修改或删除提醒不会自动同步系统闹钟。",
+            text = SystemAlarmCopy.editSectionDescription(
+                saved = saved,
+                enabled = reminderEnabled,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = SecondaryText,
         )

@@ -83,11 +83,20 @@ object DrugLogic {
         val unitSuffix = newDrug.unit.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
         val currentText = row.quantityText.trim()
         val currentValue = FieldRules.parseNumber(currentText)
+        // 有效状态由数量文本与用户是否手动输入共同决定：
+        // 数量为空即「空」；未选药却有数量、或用户手填/既有值均为「手动」；
+        // 只有已选药且数量确由默认用量填入时才是「自动」。
+        val currentState = when {
+            currentText.isEmpty() -> QuantityState.EMPTY
+            row.drugId == null -> QuantityState.MANUAL
+            row.state == QuantityState.AUTO -> QuantityState.AUTO
+            else -> QuantityState.MANUAL
+        }
 
         val updated: DrugRowDraft
-        val message: String
-        when {
-            row.drugId == null || currentText.isEmpty() -> {
+        val message: String?
+        when (currentState) {
+            QuantityState.EMPTY -> {
                 if (default != null) {
                     updated = row.copy(
                         drugId = newDrugId,
@@ -106,7 +115,7 @@ object DrugLogic {
                     message = "已选择『${newDrug.name}』，请填写数量"
                 }
             }
-            row.state == QuantityState.AUTO -> {
+            QuantityState.AUTO -> {
                 if (default != null) {
                     updated = row.copy(
                         drugId = newDrugId,
@@ -125,7 +134,7 @@ object DrugLogic {
                     message = "『${newDrug.name}』没有默认用量，请填写数量"
                 }
             }
-            else -> {
+            QuantityState.MANUAL -> {
                 val sameAsDefault = default != null && currentValue != null &&
                     FieldRules.formatNumber(currentValue) == FieldRules.formatNumber(default)
                 updated = when {
@@ -143,12 +152,13 @@ object DrugLogic {
                         state = QuantityState.MANUAL,
                         prompt = RowPrompt("已更换药品，当前数量仍为 $currentText，请核对"),
                     )
+                    // 新默认与当前手填值相同：不覆盖、不提示（PRD v1.2 7.4.2）。
                     else -> row.copy(drugId = newDrugId, state = QuantityState.MANUAL, prompt = null)
                 }
-                message = if (updated.prompt == null) "已更换药品，数量保持 ${currentText}" else ""
+                message = null
             }
         }
-        return SelectOutcome(rows.map { if (it.id == rowId) updated else it }, message.ifEmpty { null })
+        return SelectOutcome(rows.map { if (it.id == rowId) updated else it }, message)
     }
 
     /**

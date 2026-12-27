@@ -28,6 +28,7 @@ import com.healthmanager.app.domain.FieldValue
 import com.healthmanager.app.domain.FormIcons
 import com.healthmanager.app.domain.KeyTypes
 import com.healthmanager.app.domain.Naming
+import com.healthmanager.app.domain.OptionDraft
 import com.healthmanager.app.domain.OptionManagement
 import com.healthmanager.app.domain.PresetTypes
 import com.healthmanager.app.domain.RecordValues
@@ -339,7 +340,7 @@ class HealthRepository(
             // Unit only meaningful for number keys; ignore silently for others.
         }
         if (type == KeyTypes.SINGLE_SELECT || type == KeyTypes.MULTI_SELECT) {
-            if (options.size > 200) throw HealthException("每个项目最多 200 个选项")
+            OptionManagement.optionCountError(options.size)?.let { throw HealthException(it) }
             val labels = options.map { it.label.trim() }
             if (labels.any { it.isEmpty() }) throw HealthException("请输入选项名称")
             if (labels.any { it.length > 20 }) throw HealthException("选项名称最多 20 个字符")
@@ -366,14 +367,32 @@ class HealthRepository(
         maxValue: Double? = null,
         options: List<OptionEntity> = emptyList(),
         addMode: String = "save",
-    ): String {
+    ): String = db.withTransaction {
+        // L1：旧选项读取、传入选项 ID 校验、删除引用校验与写入全部放在同一事务内，
+        // 避免校验与写入之间出现悬空引用或并发覆盖。
         val form = formDao.getById(formId) ?: throw HealthException("表单不存在")
         val existingKeys = keyDao.getByForm(formId)
         validateKeyDraft(formId, keyId, name, type, unit, hint, multiline, minValue, maxValue, options, existingKeys, addMode)
+
+        val isSelect = type == KeyTypes.SINGLE_SELECT || type == KeyTypes.MULTI_SELECT
+        val previousOptions = if (keyId != null && isSelect) optionDao.getByKey(keyId) else emptyList()
+        if (isSelect) {
+            // 传入选项 ID 语义与 L4 统一：空串由仓库生成新 UUID；非空唯一；不得占用其他项目的选项 ID；
+            // 仅空白 ID 只允许作为本项目旧 ID 保留（兼容旧数据/导入）。
+            val otherKeyIds = optionDao.getAll()
+                .filter { it.keyId != keyId }
+                .map { it.id }
+                .toSet()
+            OptionManagement.validateOptionIds(
+                requestedIds = options.map { it.id },
+                previousIds = previousOptions.map { it.id }.toSet(),
+                otherKeyIds = otherKeyIds,
+            )?.let { throw HealthException(it) }
+        }
+
         // 基础单/多选：删除选项前校验历史记录引用（PRD v1.3.1）。被引用的选项不可永久删除，
         // 只能停用；未使用的选项可随保存移除。UI 已在删除前提示，这里做最终一致性保护。
-        if (keyId != null && (type == KeyTypes.SINGLE_SELECT || type == KeyTypes.MULTI_SELECT)) {
-            val previousOptions = optionDao.getByKey(keyId)
+        if (keyId != null && isSelect) {
             val keptIds = options.map { it.id }.toSet()
             val removed = previousOptions.filter { it.id !in keptIds }
             if (removed.isNotEmpty()) {
@@ -393,6 +412,7 @@ class HealthRepository(
                 }
             }
         }
+
         val now = TimeUtils.nowMs()
         val existing = existingKeys.firstOrNull { it.id == keyId }
         val isNewFirstDatetime = keyId == null && type == KeyTypes.DATETIME &&
@@ -410,48 +430,47 @@ class HealthRepository(
         val cleanMin = if (type == KeyTypes.NUMBER) minValue else null
         val cleanMax = if (type == KeyTypes.NUMBER) maxValue else null
         val cleanMultiline = type == KeyTypes.TEXT && multiline
-        db.withTransaction {
-            val position = existing?.position ?: (keyDao.maxPosition(formId) + 1)
-            val entity = KeyEntity(
-                id = newId,
-                formId = formId,
-                name = name.trim(),
-                type = type,
-                unit = if (type == KeyTypes.NUMBER) cleanUnit else null,
-                hint = cleanHint,
-                required = effectiveRequired,
-                multiline = cleanMultiline,
-                minValue = cleanMin,
-                maxValue = cleanMax,
-                addMode = if (type == KeyTypes.SINGLE_SELECT || type == KeyTypes.MULTI_SELECT) addMode else "save",
-                extensionJson = null,
-                position = position,
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-            )
-            keyDao.insert(entity)
-            if (type == KeyTypes.SINGLE_SELECT || type == KeyTypes.MULTI_SELECT) {
-                optionDao.deleteByKey(newId)
-                val items = options.mapIndexed { index, option ->
-                    OptionEntity(
-                        id = option.id.ifBlank { UUID.randomUUID().toString() },
-                        keyId = newId,
-                        label = option.label.trim(),
-                        disabled = option.disabled,
-                        position = index,
-                    )
-                }
-                if (items.isNotEmpty()) optionDao.insertAll(items)
-            } else {
-                optionDao.deleteByKey(newId)
+        val position = existing?.position ?: (keyDao.maxPosition(formId) + 1)
+        val entity = KeyEntity(
+            id = newId,
+            formId = formId,
+            name = name.trim(),
+            type = type,
+            unit = if (type == KeyTypes.NUMBER) cleanUnit else null,
+            hint = cleanHint,
+            required = effectiveRequired,
+            multiline = cleanMultiline,
+            minValue = cleanMin,
+            maxValue = cleanMax,
+            addMode = if (isSelect) addMode else "save",
+            extensionJson = null,
+            position = position,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        keyDao.insert(entity)
+        if (isSelect) {
+            optionDao.deleteByKey(newId)
+            val items = options.mapIndexed { index, option ->
+                OptionEntity(
+                    // L4：仅空字符串生成新 UUID；任意非空 ID（含空白-only 旧 ID、带空白 ID）原样保留。
+                    id = option.id.ifEmpty { UUID.randomUUID().toString() },
+                    keyId = newId,
+                    label = option.label.trim(),
+                    disabled = option.disabled,
+                    position = index,
+                )
             }
-            if (isNewFirstDatetime) {
-                formDao.update(form.copy(timeKeyId = newId, updatedAt = now))
-            } else {
-                formDao.update(form.copy(updatedAt = now))
-            }
+            if (items.isNotEmpty()) optionDao.insertAll(items)
+        } else {
+            optionDao.deleteByKey(newId)
         }
-        return newId
+        if (isNewFirstDatetime) {
+            formDao.update(form.copy(timeKeyId = newId, updatedAt = now))
+        } else {
+            formDao.update(form.copy(updatedAt = now))
+        }
+        newId
     }
 
     suspend fun moveKey(keyId: String, up: Boolean) {
@@ -468,8 +487,13 @@ class HealthRepository(
         }
     }
 
-    /** Quick-add an option from the record page. Returns the new option ID. */
-    suspend fun addOption(keyId: String, label: String): String {
+    /**
+     * Quick-add an option from the record page（仅 addMode=save 路径）. Returns the new option ID.
+     *
+     * 项目读取、名称校验、重名/停用判定、200 上限检查与插入在同一事务内完成（M1/L9），
+     * 避免并发新增突破每项目 200 个选项的上限。
+     */
+    suspend fun addOption(keyId: String, label: String): String = db.withTransaction {
         val key = keyDao.getById(keyId) ?: throw HealthException("项目不存在")
         if (key.type != KeyTypes.SINGLE_SELECT && key.type != KeyTypes.MULTI_SELECT) {
             throw HealthException("该项目不支持选项")
@@ -481,21 +505,26 @@ class HealthRepository(
             throw HealthException("当前设置为仅本次新增，不能保存到表单")
         }
         val clean = label.trim()
-        val error = FieldRules.validateUniqueName(clean, optionDao.getByKey(keyId).map { it.label }, 20, "选项")
-        if (error != null) {
-            if (error == "已有同名选项") throw HealthException("已有同名选项")
-            throw HealthException(error)
-        }
+        // L9：先做名称基本校验，再区分「同名已停用」与「同名启用」，最后检查数量上限。
+        OptionManagement.validateOptionName(label)?.let { throw HealthException(it) }
         val existing = optionDao.getByKey(keyId)
-        if (existing.any { it.label.trim().lowercase() == clean.lowercase() }) {
-            if (existing.any { it.disabled && it.label.trim().lowercase() == clean.lowercase() }) {
-                throw HealthException("该选项已停用，请在项目编辑中恢复")
-            }
-            throw HealthException("已有同名选项")
-        }
+        OptionManagement.optionNameConflict(
+            rawLabel = clean,
+            existing = existing.map { OptionDraft(id = it.id, label = it.label, disabled = it.disabled) },
+        )?.let { throw HealthException(it) }
+        // 插入后数量不能超过上限：已有 200 个时再新增 1 个（=201）必须拒绝。
+        OptionManagement.optionCountError(existing.size + 1)?.let { throw HealthException(it) }
         val id = UUID.randomUUID().toString()
-        optionDao.insert(OptionEntity(id = id, keyId = keyId, label = clean, disabled = false, position = (existing.maxOfOrNull { it.position } ?: -1) + 1))
-        return id
+        optionDao.insert(
+            OptionEntity(
+                id = id,
+                keyId = keyId,
+                label = clean,
+                disabled = false,
+                position = (existing.maxOfOrNull { it.position } ?: -1) + 1,
+            )
+        )
+        id
     }
 
     suspend fun keyDeletionInfo(keyId: String): KeyDeleteInfo {

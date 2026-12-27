@@ -37,13 +37,14 @@ object RecordDocumentBuilder {
             keys.filter { it.type != KeyTypes.DRUG_ITEMS && it.type != KeyTypes.EXTENSION }
                 .forEach { key ->
                     val value = values[key.id] ?: return@forEach
-                    if (key.type == KeyTypes.SINGLE_SELECT || key.type == KeyTypes.MULTI_SELECT) {
-                        val encoded = RecordValues.encodeFieldValue(value) ?: return@forEach
-                        put(key.id, encoded)
+                    // 多选保存项按当前选项顺序输出并过滤未知项，与 JSON 备份/Excel 口径一致（PRD v1.3 12.3）。
+                    val normalized = if (key.type == KeyTypes.MULTI_SELECT) {
+                        orderMultiForDocument(key.id, value, options) ?: return@forEach
                     } else {
-                        val encoded = RecordValues.encodeFieldValue(value) ?: return@forEach
-                        put(key.id, encoded)
+                        value
                     }
+                    val encoded = RecordValues.encodeFieldValue(normalized) ?: return@forEach
+                    put(key.id, encoded)
                 }
         }
 
@@ -165,5 +166,21 @@ object RecordDocumentBuilder {
             put("drugItems", drugItems)
             put("extensionDetails", extensionDetails)
         }
+    }
+
+    /**
+     * 多选保存项按传入 options 中该项目的当前顺序输出：已不存在的保存项 ID 被过滤
+     * （与备份/Excel 一致），临时项按原顺序追加在后；单选保持原值输出。
+     */
+    private fun orderMultiForDocument(
+        keyId: String,
+        value: FieldValue,
+        options: List<OptionEntity>,
+    ): FieldValue.Multi? {
+        val multi = value as? FieldValue.Multi ?: return null
+        val chosen = multi.optionIds.toSet()
+        val ordered = options.filter { it.keyId == keyId && it.id in chosen }.map { it.id }
+        if (ordered.isEmpty() && multi.tempLabels.isEmpty()) return null
+        return FieldValue.Multi(ordered, multi.tempLabels)
     }
 }

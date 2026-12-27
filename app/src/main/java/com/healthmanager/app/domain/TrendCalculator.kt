@@ -797,7 +797,9 @@ object TrendCalculator {
                     }
                 }
                 is JsonPrimitive -> {
-                    val id = element.contentOrNull?.trim().orEmpty()
+                    // 保存项 ID 按原始值精确匹配（不 trim）：与 options/记录的原始 ID 一致，
+                    // 避免 " o1 " / " " 等合法非空 ID 漏计。
+                    val id = element.contentOrNull.orEmpty()
                     if (id.isNotEmpty()) {
                         valued++
                         names.countSaved(id)
@@ -829,7 +831,7 @@ object TrendCalculator {
                         }
                     }
                     is JsonPrimitive -> {
-                        val id = element.contentOrNull?.trim().orEmpty()
+                        val id = element.contentOrNull.orEmpty()
                         if (id.isNotEmpty()) {
                             present = true
                             names.countSavedOnce(id, seen)
@@ -853,7 +855,7 @@ object TrendCalculator {
             val seen = HashSet<String>()
             for (element in arr) {
                 val row = element as? JsonObject ?: continue
-                val drugId = (row["drugId"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val drugId = (row["drugId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 if (drugId.isEmpty()) continue
                 present = true
                 names.countSavedOnce(drugId, seen)
@@ -878,7 +880,7 @@ object TrendCalculator {
             var recordValued = false
             for (element in rows) {
                 val row = element as? JsonObject ?: continue
-                val itemId = (row["itemId"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val itemId = (row["itemId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
                 val itemName = (row["itemName"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 val valuesObj = row["values"] as? JsonObject
                 val hasOtherValue = valuesObj != null && snapshot.fields.any { field ->

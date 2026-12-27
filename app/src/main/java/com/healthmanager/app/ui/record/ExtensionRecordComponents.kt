@@ -791,7 +791,18 @@ fun ExtensionItemPickerDialog(
     )
 }
 
-/** Picker for a fixed-option (single/multi) extension field. Options cannot be added here. */
+/**
+ * Picker for a fixed-option (single/multi) extension field (PRD v1.3 4.5.3 / 7.3). Options cannot be
+ * added, disabled or reordered here.
+ *
+ * - More than 5 fixed options show a search field that matches only this field's option labels
+ *   (English case-insensitive); a multi-select session is still applied only on 「完成」.
+ * - The current value (single [selectedSingle], or selected/staged IDs for multi) always stays
+ *   visible: when it does not match the search it is listed under 「当前已选」 so it can be kept.
+ * - An empty option list cannot be produced by the type designer (1–20 options); if a stale
+ *   snapshot ever has none, the hint points at the type design rather than project editing.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FixedOptionPickerDialog(
     field: ExtensionField,
@@ -805,7 +816,28 @@ fun FixedOptionPickerDialog(
     val isMulti = field.kind == ExtensionKinds.MULTI_SELECT
     val options = remember(field) { field.options.orEmpty() }
     // Drop any stale IDs that no longer belong to this field's fixed options.
-    var selected by remember { mutableStateOf(selectedMulti.filter { id -> options.any { it.id == id } }.toSet()) }
+    val initialSelected = remember(selectedMulti, options) {
+        selectedMulti.filter { id -> options.any { it.id == id } }.toSet()
+    }
+    var selected by remember { mutableStateOf(initialSelected) }
+    var query by remember { mutableStateOf("") }
+
+    val hasQuery = query.isNotBlank()
+    fun matches(label: String): Boolean = !hasQuery || label.contains(query.trim(), ignoreCase = true)
+
+    val filtered = options.filter { matches(it.label) }
+    // Keep the current value visible even when it does not match the search: the value stored when
+    // the picker opened plus any session selection for multi-select.
+    val currentIds: Set<String> = if (isMulti) selected + initialSelected else setOfNotNull(selectedSingle)
+    val nonMatchingCurrent = if (hasQuery) {
+        options.filter { it.id in currentIds && !matches(it.label) }
+    } else {
+        emptyList()
+    }
+    val unknownSingle = !isMulti && selectedSingle != null && options.none { it.id == selectedSingle }
+    val showSearch = options.size > 5 || hasQuery
+    val noMatch = hasQuery && filtered.isEmpty()
+    val canClearSingle = !isMulti && !field.required && selectedSingle != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -813,32 +845,95 @@ fun FixedOptionPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (options.isEmpty()) {
-                    PickerEmptyHint("没有可用选项，请先在项目编辑中检查字段配置")
+                    // Fixed options are configured in the type designer (1–20); an empty list means
+                    // an inconsistent type/project snapshot, not something to fix in project edit.
+                    PickerEmptyHint("该字段没有可用选项，请检查类型设计")
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(options, key = { it.id }) { opt ->
-                            val checked = if (isMulti) opt.id in selected else opt.id == selectedSingle
-                            PickerChoiceRow(
-                                label = opt.label,
-                                selected = checked,
-                                multi = isMulti,
-                                onClick = {
-                                    if (isMulti) {
-                                        selected = if (checked) selected - opt.id else selected + opt.id
-                                    } else {
-                                        onPickSingle(opt.id)
+                    if (showSearch) {
+                        PickerSearchField(value = query, onValueChange = { query = it }, placeholder = "搜索选项")
+                    }
+                    if (nonMatchingCurrent.isNotEmpty() || unknownSingle || filtered.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 300.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (nonMatchingCurrent.isNotEmpty() || unknownSingle) {
+                                item(key = "hdr-current") { PickerSectionHeader("当前已选") }
+                                items(nonMatchingCurrent, key = { "cur-${it.id}" }) { opt ->
+                                    PickerChoiceRow(
+                                        label = opt.label,
+                                        selected = if (isMulti) opt.id in selected else true,
+                                        multi = isMulti,
+                                        note = if (isMulti) {
+                                            if (opt.id in selected) {
+                                                "当前已选；可取消勾选后点「完成」"
+                                            } else {
+                                                "本次已取消；勾选可恢复，点「完成」生效"
+                                            }
+                                        } else {
+                                            "当前值；点按保留"
+                                        },
+                                        onClick = {
+                                            if (isMulti) {
+                                                selected = if (opt.id in selected) selected - opt.id else selected + opt.id
+                                            } else {
+                                                onDismiss()
+                                            }
+                                        },
+                                    )
+                                }
+                                if (unknownSingle) {
+                                    item(key = "cur-unknown") {
+                                        PickerChoiceRow(
+                                            label = "当前选项已不存在",
+                                            selected = true,
+                                            multi = false,
+                                            badge = RecordBadge.MISSING,
+                                            note = "请改选或清除",
+                                            onClick = onDismiss,
+                                        )
                                     }
-                                },
-                            )
+                                }
+                            }
+                            if (filtered.isNotEmpty()) {
+                                item(key = "hdr-options") {
+                                    PickerSectionHeader(if (hasQuery) "匹配选项" else "选项")
+                                }
+                                items(filtered, key = { "opt-${it.id}" }) { opt ->
+                                    val checked = if (isMulti) opt.id in selected else opt.id == selectedSingle
+                                    PickerChoiceRow(
+                                        label = opt.label,
+                                        selected = checked,
+                                        multi = isMulti,
+                                        onClick = {
+                                            if (isMulti) {
+                                                selected = if (checked) selected - opt.id else selected + opt.id
+                                            } else {
+                                                onPickSingle(opt.id)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
+                    // Shown below any 「当前已选」 rows so a non-matching current value stays visible
+                    // while the empty state still explains that the search matched no other option.
+                    if (noMatch) {
+                        PickerEmptyHint("没有找到『${query.trim()}』")
+                    }
                 }
-                if (!isMulti && !field.required && selectedSingle != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onPickSingle(null) }) { Text("清除选择") }
+                if ((options.isNotEmpty() && hasQuery) || canClearSingle) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (options.isNotEmpty() && hasQuery) {
+                            TextButton(onClick = { query = "" }) { Text("清除搜索") }
+                        }
+                        if (canClearSingle) {
+                            TextButton(onClick = { onPickSingle(null) }) { Text("清除选择") }
+                        }
                     }
                 }
             }

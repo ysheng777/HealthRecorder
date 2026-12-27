@@ -70,6 +70,33 @@ class DomainCoreTest {
         assertEquals("09:00", FieldRules.defaultTimeAfterNow(LocalTime.of(8, 30)))
     }
 
+    @Test
+    fun fieldRules_textContentRules() {
+        // 多行保留换行；单行换行报「不能换行」；其他控制字符（含制表符）一律拒绝。
+        assertNull(FieldRules.textContentError("第一行\n第二行", 500, multiline = true))
+        assertNull(FieldRules.textContentError("第一行\r\n第二行", 500, multiline = true))
+        assertEquals("不能换行", FieldRules.textContentError("a\nb", 200, multiline = false))
+        assertEquals("不能换行", FieldRules.textContentError("a\rb", 200, multiline = false))
+        assertEquals("不能包含控制字符", FieldRules.textContentError("a\tb", 500, multiline = true))
+        assertEquals("不能包含控制字符", FieldRules.textContentError("a\tb", 200, multiline = false))
+        assertEquals("不能包含控制字符", FieldRules.textContentError("a\u0000b", 500, multiline = true))
+        assertEquals("不能包含控制字符", FieldRules.textContentError("a\u007Fb", 500, multiline = true))
+        assertEquals("最多 500 个字符", FieldRules.textContentError("x".repeat(501), 500, multiline = true))
+        assertNull(FieldRules.textContentError("x".repeat(500), 500, multiline = true))
+
+        // validateRequiredText 与文本字段校验保持一致（完整提示含 label）。
+        assertNull(FieldRules.validateRequiredText("第一行\n第二行", 500, multiline = true, label = "备注"))
+        assertEquals("备注不能换行", FieldRules.validateRequiredText("a\nb", 200, multiline = false, label = "备注"))
+        assertEquals("备注不能包含控制字符", FieldRules.validateRequiredText("a\tb", 500, multiline = true, label = "备注"))
+        assertEquals("备注最多 3 个字符", FieldRules.validateRequiredText("abcd", 3, multiline = true, label = "备注"))
+        assertEquals("请填写备注", FieldRules.validateRequiredText(" \n ", 500, multiline = true, label = "备注"))
+
+        // 名称类校验保持原口径：换行仍视为控制字符，不允许进入名称。
+        assertTrue(Naming.hasControlChars("a\nb"))
+        assertNotNull(FieldRules.validateUniqueName("a\nb", emptyList(), label = "名称"))
+        assertNull(FieldRules.validateUniqueName("正常名称", emptyList(), label = "名称"))
+    }
+
     // ---------------- Naming -----------------
 
     @Test
@@ -130,6 +157,93 @@ class DomainCoreTest {
         assertEquals("2", rows[0].quantityText)
         assertEquals(QuantityState.AUTO, rows[0].state)
         assertNull(rows[0].prompt)
+    }
+
+    @Test
+    fun drugSelect_handFilledQuantityBeforeSelectingDrug_staysManual() {
+        val drugs = listOf(
+            drug("d1", "氨氯地平", default = 2.0),
+            drug("d2", "无默认药", default = null),
+            drug("d3", "同值药", default = 5.0),
+        )
+
+        // 未选药但已手填 5，再选默认 2 的药：保持 5/手动，给出核对提示与「改用默认」，不自动覆盖。
+        val filledRows = DrugLogic.updateQuantity(listOf(DrugRowDraft(id = "r1")), "r1", "5")
+        assertEquals(QuantityState.MANUAL, filledRows[0].state)
+        var out = DrugLogic.selectDrug(filledRows, "r1", "d1", drugs)
+        var rows = out.rows
+        assertEquals("d1", rows[0].drugId)
+        assertEquals("5", rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, rows[0].state)
+        assertNull(out.message)
+        assertNotNull(rows[0].prompt)
+        assertTrue(rows[0].prompt!!.message.contains("当前数量为 5"))
+        assertTrue(rows[0].prompt!!.message.contains("默认 2 片"))
+        assertEquals(2.0, rows[0].prompt!!.applyDefaultValue!!, 0.0)
+        assertTrue(rows[0].prompt!!.applyDefaultText!!.contains("改用默认 2 片"))
+        rows = DrugLogic.applyPromptDefault(rows, "r1")
+        assertEquals("2", rows[0].quantityText)
+        assertEquals(QuantityState.AUTO, rows[0].state)
+        assertNull(rows[0].prompt)
+
+        // 未选药但已手填 5，选无默认用量的药：保持 5/手动，仅核对提示。
+        out = DrugLogic.selectDrug(filledRows, "r1", "d2", drugs)
+        rows = out.rows
+        assertEquals("d2", rows[0].drugId)
+        assertEquals("5", rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, rows[0].state)
+        assertNotNull(rows[0].prompt)
+        assertNull(rows[0].prompt!!.applyDefaultValue)
+        assertTrue(rows[0].prompt!!.message.contains("请核对"))
+
+        // 未选药但已手填 5，选默认 5 的药：保持 5/手动，数值相同不提示。
+        out = DrugLogic.selectDrug(filledRows, "r1", "d3", drugs)
+        rows = out.rows
+        assertEquals("d3", rows[0].drugId)
+        assertEquals("5", rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, rows[0].state)
+        assertNull(rows[0].prompt)
+        assertNull(out.message)
+
+        // 非空数量即使状态字段旧为 EMPTY，也按手动值保留，不自动覆盖。
+        val inconsistent = listOf(DrugRowDraft(id = "r1", quantityText = "5", state = QuantityState.EMPTY))
+        val guarded = DrugLogic.selectDrug(inconsistent, "r1", "d1", drugs)
+        assertEquals("5", guarded.rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, guarded.rows[0].state)
+        assertNotNull(guarded.rows[0].prompt)
+
+        // 未选药却有数量时，即使状态标记错误地为 AUTO，也只能是手填值：保持 5/手动。
+        val autoMarked = listOf(DrugRowDraft(id = "r1", quantityText = "5", state = QuantityState.AUTO))
+        val guardedAuto = DrugLogic.selectDrug(autoMarked, "r1", "d1", drugs)
+        assertEquals("5", guardedAuto.rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, guardedAuto.rows[0].state)
+        assertNotNull(guardedAuto.rows[0].prompt)
+    }
+
+    @Test
+    fun drugSelect_existingDrugManualQuantity_changeNuances() {
+        val drugs = listOf(
+            drug("d1", "A", default = 1.0),
+            drug("d2", "B", default = 2.0),
+            drug("d3", "C", default = null),
+        )
+        val manual = listOf(DrugRowDraft(id = "r1", drugId = "d1", quantityText = "2", state = QuantityState.MANUAL))
+
+        // 已有药换药且新默认与手填值相同：保持 2/手动，不提示。
+        val same = DrugLogic.selectDrug(manual, "r1", "d2", drugs)
+        assertEquals("d2", same.rows[0].drugId)
+        assertEquals("2", same.rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, same.rows[0].state)
+        assertNull(same.rows[0].prompt)
+        assertNull(same.message)
+
+        // 已有药换到无默认用量的药：保持 2/手动，提示核对。
+        val noDefault = DrugLogic.selectDrug(manual, "r1", "d3", drugs)
+        assertEquals("d3", noDefault.rows[0].drugId)
+        assertEquals("2", noDefault.rows[0].quantityText)
+        assertEquals(QuantityState.MANUAL, noDefault.rows[0].state)
+        assertNotNull(noDefault.rows[0].prompt)
+        assertFalse(noDefault.rows[0].prompt!!.message.contains("改用默认"))
     }
 
     @Test
@@ -270,11 +384,37 @@ class DomainCoreTest {
     fun validator_textRules() {
         val res = RecordValidator.validateForForm(bpDraft(note = "  正常  "), bpKeys, "t", emptyList(), emptyList(), now)
         assertEquals(FieldValue.Text("正常"), res.values["note"])
+
+        // 多行文本保留换行（\n、\r\n 均允许），不再被控制字符校验拒绝。
+        val multiline = RecordValidator.validateForForm(bpDraft(note = "第一行\n第二行"), bpKeys, "t", emptyList(), emptyList(), now)
+        assertTrue(multiline.errors.toString(), multiline.isValid)
+        assertEquals(FieldValue.Text("第一行\n第二行"), multiline.values["note"])
+        val crlf = RecordValidator.validateForForm(bpDraft(note = "第一行\r\n第二行"), bpKeys, "t", emptyList(), emptyList(), now)
+        assertTrue(crlf.errors.toString(), crlf.isValid)
+        assertEquals(FieldValue.Text("第一行\r\n第二行"), crlf.values["note"])
+
+        // 多行仍拒绝其他控制字符（如 \t）。
+        val multiTab = RecordValidator.validateForForm(bpDraft(note = "第一行\t第二行"), bpKeys, "t", emptyList(), emptyList(), now)
+        assertTrue(multiTab.errors.any { it.targetId == "note" && it.message.contains("不能包含控制字符") })
+
+        // 单行含换行：提示「不能换行」而不是控制字符；单行其他控制字符仍提示控制字符。
         val keys2 = bpKeys.map { if (it.id == "note") it.copy(multiline = false) else it }
         val res2 = RecordValidator.validateForForm(bpDraft(note = "a\nb"), keys2, "t", emptyList(), emptyList(), now)
-        assertTrue(res2.errors.any { it.targetId == "note" })
+        assertTrue(res2.errors.any { it.targetId == "note" && it.message.contains("不能换行") })
+        assertFalse(res2.errors.any { it.message.contains("不能包含控制字符") })
+        val singleTab = RecordValidator.validateForForm(bpDraft(note = "a\tb"), keys2, "t", emptyList(), emptyList(), now)
+        assertTrue(singleTab.errors.any { it.targetId == "note" && it.message.contains("不能包含控制字符") })
+
+        // 500 字边界：500（含一个换行）通过并保留换行，501 拒绝。
         val res3 = RecordValidator.validateForForm(bpDraft(note = "x".repeat(501)), bpKeys, "t", emptyList(), emptyList(), now)
         assertTrue(res3.errors.any { it.targetId == "note" && it.message.contains("500") })
+        val maxOk = RecordValidator.validateForForm(bpDraft(note = "x".repeat(500)), bpKeys, "t", emptyList(), emptyList(), now)
+        assertTrue(maxOk.errors.toString(), maxOk.isValid)
+        assertEquals("x".repeat(500), (maxOk.values["note"] as FieldValue.Text).value)
+        val withBreak = "x".repeat(249) + "\n" + "y".repeat(250)
+        val res4 = RecordValidator.validateForForm(bpDraft(note = withBreak), bpKeys, "t", emptyList(), emptyList(), now)
+        assertTrue(res4.errors.toString(), res4.isValid)
+        assertEquals(withBreak, (res4.values["note"] as FieldValue.Text).value)
     }
 
     @Test
@@ -446,5 +586,72 @@ class DomainCoreTest {
         assertTrue(search.contains("早餐后"))
         val single = record.copy(valuesJson = RecordValues.encode(mapOf("t" to FieldValue.DateTime(nowIso))))
         assertTrue(RecordFormat.cardItems(single, keys, "t", emptyList(), drugs).isEmpty())
+    }
+
+    @Test
+    fun recordFormat_searchText_omitsUnitsAndStatusMarkersButKeepsNames() {
+        val keys = listOf(
+            key("t", DATETIME, "记录时间"),
+            key("hi", NUMBER, "不应命中项目名", unit = "mmHg"),
+            key("meal", SINGLE_SELECT, "餐次"),
+            key("taste", MULTI_SELECT, "口味"),
+            key("snack", SINGLE_SELECT, "加餐"),
+            key("drugs", DRUG_ITEMS, "药品明细"),
+            key("note", TEXT, "备注", multiline = true),
+        )
+        val options = listOf(
+            opt("o-lunch", "meal", "午餐", disabled = true),
+            opt("o-light", "taste", "清淡"),
+            opt("o-oil", "taste", "少油"),
+        )
+        val drugs = listOf(
+            drug("d1", "氨氯地平", "片", default = null, disabled = true),
+            drug("d2", "阿司匹林", "片", default = null),
+        )
+        val values = linkedMapOf(
+            "t" to FieldValue.DateTime("2026-12-26T12:30:00+08:00"),
+            "hi" to FieldValue.Num(128.0),
+            "meal" to FieldValue.Single("o-lunch"),
+            "taste" to FieldValue.Multi(listOf("o-missing", "o-oil", "o-light"), listOf("少辣")),
+            "snack" to FieldValue.Single("", "加餐"),
+            "drugs" to FieldValue.Drugs(listOf(DrugItemValue("d1", 2.0), DrugItemValue("d2", 1.0))),
+            "note" to FieldValue.Text("第一行\n第二行"),
+        )
+        val record = RecordEntity("r1", "f1", RecordValues.encode(values), now - 1000, now - 500)
+        val search = RecordFormat.searchText(record, keys, "t", options, drugs)
+
+        // 数字：规范值可搜，单位不参与搜索。
+        assertTrue(search.contains("128"))
+        assertFalse(search.contains("mmhg"))
+        assertFalse(search.contains("128 mmhg"))
+        // 单/多选：停用选项与仅本次名称按名称命中，不带停用/仅本次标记，不匹配内部 ID（含已不存在 ID）。
+        assertTrue(search.contains("午餐"))
+        assertTrue(search.contains("清淡"))
+        assertTrue(search.contains("少油"))
+        assertTrue(search.contains("少辣"))
+        assertTrue(search.contains("加餐"))
+        assertFalse(search.contains("已停用"))
+        assertFalse(search.contains("仅本次"))
+        assertFalse(search.contains("o-lunch"))
+        assertFalse(search.contains("o-light"))
+        assertFalse(search.contains("o-missing"))
+        // 药品：仍按「药品名 数量 单位」可搜，停用药品不带停用标记。
+        assertTrue(search.contains("氨氯地平"))
+        assertTrue(search.contains("氨氯地平 2 片"))
+        assertTrue(search.contains("阿司匹林 1 片"))
+        assertFalse(search.contains("d1"))
+        // 文本保留换行片段；项目名与字段名不参与。
+        assertTrue(search.contains("第一行"))
+        assertTrue(search.contains("第二行"))
+        assertFalse(search.contains("不应命中项目名"))
+        assertFalse(search.contains("餐次"))
+        assertFalse(search.contains("药品明细"))
+
+        // 展示/卡片口径不变：数字仍带单位、停用选项/药品仍带「（已停用）」标记。
+        val cards = RecordFormat.cardItems(record, keys, "t", options, drugs)
+        val cardText = cards.joinToString(" | ") { "${it.first}=${it.second}" }
+        assertTrue(cardText.contains("128 mmHg"))
+        assertTrue(cardText.contains("午餐（已停用）"))
+        assertTrue(cardText.contains("氨氯地平 2 片（已停用）"))
     }
 }

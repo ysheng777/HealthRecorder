@@ -210,12 +210,7 @@ object RecordValidator {
             return
         }
         val maxLen = if (key.multiline) 500 else 200
-        val message = when {
-            Naming.hasControlChars(text) -> "不能包含控制字符"
-            !key.multiline && (text.contains('\n') || text.contains('\r')) -> "不能换行"
-            trimmed.length > maxLen -> "最多 $maxLen 个字符"
-            else -> null
-        }
+        val message = FieldRules.textContentError(text, maxLen, key.multiline)
         if (message != null) errors.add(ValidationError(key.id, "「${key.name}」$message"))
         else values[key.id] = FieldValue.Text(trimmed)
     }
@@ -350,12 +345,7 @@ object RecordValidator {
                             }
                         } else {
                             val maxLen = if (field.multiline == true) 500 else 200
-                            val msg = when {
-                                Naming.hasControlChars(raw) -> "不能包含控制字符"
-                                field.multiline != true && (raw.contains('\n') || raw.contains('\r')) -> "不能换行"
-                                trimmed.length > maxLen -> "最多 $maxLen 个字符"
-                                else -> null
-                            }
+                            val msg = FieldRules.textContentError(raw, maxLen, field.multiline == true)
                             if (msg != null) {
                                 errors.add(ValidationError(row.id, "「${field.label}」$msg"))
                                 rowHasError = true

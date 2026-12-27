@@ -19,6 +19,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,9 @@ import com.healthmanager.app.ui.types.TypeLibraryScreen
 
 private fun enc(value: String): String = Uri.encode(value)
 
+/** A record to locate and briefly highlight on its own form detail page (PRD v1.2 5.4.2). */
+private data class RecordHighlight(val formId: String, val recordId: String)
+
 private data class TabItem(val route: String, val label: String, val icon: ImageVector)
 
 private val tabs = listOf(
@@ -81,7 +85,8 @@ fun AppNav() {
     val route = backStack?.destination?.route
     val isRoot = route in setOf("home", "trends", "reminders", "settings")
     val context = LocalContext.current
-    var highlightRecordId by remember { mutableStateOf<String?>(null) }
+    // Scoped to the form so a highlight can never be applied to an unrelated form detail page.
+    var highlightTarget by remember { mutableStateOf<RecordHighlight?>(null) }
     val pendingRoute by HealthApp.instance.navigationBus.route.collectAsStateWithLifecycle()
 
     // PRD 6.2.3: leaving a record page for project editing discards the record draft; when
@@ -237,10 +242,27 @@ fun AppNav() {
                 arguments = listOf(navArgument("formId") { type = NavType.StringType }),
             ) { entry ->
                 val formId = entry.arguments?.getString("formId").orEmpty()
+                val highlightRecordId = highlightTarget?.takeIf { it.formId == formId }?.recordId
+                // PRD v1.2 5.4.2: a pending highlight belongs to exactly one form. Ignore a target
+                // addressed to another form, and drop an unconsumed target when this page is left
+                // (e.g. the user backs out before the record loads) so it cannot light up an old
+                // record on a later visit.
+                LaunchedEffect(formId, highlightTarget) {
+                    if (highlightTarget != null && highlightTarget?.formId != formId) {
+                        highlightTarget = null
+                    }
+                }
+                DisposableEffect(formId) {
+                    onDispose {
+                        if (highlightTarget?.formId == formId) highlightTarget = null
+                    }
+                }
                 FormDetailScreen(
                     formId = formId,
                     highlightRecordId = highlightRecordId,
-                    onHighlightConsumed = { highlightRecordId = null },
+                    onHighlightConsumed = {
+                        if (highlightTarget?.formId == formId) highlightTarget = null
+                    },
                     onBack = { nav.popBackStack() },
                     onEditForm = { nav.navigate("form-edit?formId=${enc(formId)}") },
                     onManageKeys = { nav.navigate("keys/${enc(formId)}") },
@@ -449,8 +471,25 @@ fun AppNav() {
                     onBack = { nav.popBackStack() },
                     onSaved = { savedId, isNew ->
                         if (isNew) {
-                            highlightRecordId = savedId
-                            nav.popBackStack()
+                            // PRD v1.2 5.4.2: after creating a record (FAB, home quick-add, copy,
+                            // reminder...) always land on the form detail and locate/highlight it.
+                            highlightTarget = RecordHighlight(formId, savedId)
+                            val previous = nav.previousBackStackEntry
+                            val fromOwnFormDetail = previous?.destination?.route == "form/{formId}" &&
+                                previous.arguments?.getString("formId") == formId
+                            if (fromOwnFormDetail) {
+                                // The form detail page (and its filters) is already beneath the
+                                // editor: simply return to it.
+                                nav.popBackStack()
+                            } else {
+                                // Quick-add / reminder entry without a form detail beneath:
+                                // replace the record editor with the form detail so pressing back
+                                // never returns to a stale editor.
+                                nav.navigate("form/${enc(formId)}") {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
                         } else {
                             nav.navigate("record/${enc(formId)}/${enc(savedId)}") {
                                 popUpTo("form/${enc(formId)}") { inclusive = false }

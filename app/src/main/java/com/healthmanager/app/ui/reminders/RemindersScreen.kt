@@ -217,6 +217,9 @@ fun RemindersScreen(onEditReminder: (String?) -> Unit) {
                                 name = card.reminder.name,
                                 times = card.times,
                                 weekdays = ReminderTime.parseWeekdaysJson(card.reminder.weekdaysJson).toSet(),
+                                // 列表入口均取自已保存提醒；停用卡片保留入口，按 enabled=false 展示停用文案。
+                                saved = true,
+                                enabled = card.reminder.enabled,
                             )
                         },
                     )

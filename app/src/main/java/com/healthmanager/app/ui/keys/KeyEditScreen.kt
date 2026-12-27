@@ -69,6 +69,7 @@ import com.healthmanager.app.HealthApp
 import com.healthmanager.app.data.KeyDeleteInfo
 import com.healthmanager.app.domain.KeyTypes
 import com.healthmanager.app.domain.OptionDraft
+import com.healthmanager.app.domain.OptionManagement
 import com.healthmanager.app.ui.components.ConfirmDialog
 import com.healthmanager.app.ui.components.EmptyState
 import com.healthmanager.app.ui.theme.AmberSoft
@@ -258,6 +259,7 @@ fun KeyEditScreen(
 
                         KeyTypes.SINGLE_SELECT, KeyTypes.MULTI_SELECT -> OptionsSection(
                             state = state,
+                            busy = busy,
                             onAdd = { optionEditor = OptionEditorState() },
                             onEdit = { option ->
                                 optionEditor = OptionEditorState(optionId = option.id, label = option.label)
@@ -728,6 +730,7 @@ private fun TextSection(
 @Composable
 private fun OptionsSection(
     state: KeyEditUiState,
+    busy: Boolean,
     onAdd: () -> Unit,
     onEdit: (OptionDraft) -> Unit,
     onDisable: (String) -> Unit,
@@ -738,7 +741,8 @@ private fun OptionsSection(
 ) {
     val enabledOptions = state.options.filter { !it.disabled }
     val disabledOptions = state.options.filter { it.disabled }
-    val canAdd = state.options.size < MAX_OPTIONS
+    val limitReached = state.options.size >= OptionManagement.MAX_OPTIONS
+    val canAdd = !busy && !limitReached
 
     SectionCard(title = "选项") {
         Text(
@@ -763,8 +767,9 @@ private fun OptionsSection(
             OptionRow(
                 option = option,
                 isRestore = false,
-                canMoveUp = index > 0,
-                canMoveDown = index < enabledOptions.lastIndex,
+                busy = busy,
+                canMoveUp = !busy && index > 0,
+                canMoveDown = !busy && index < enabledOptions.lastIndex,
                 onEdit = { onEdit(option) },
                 onToggle = { onDisable(option.id) },
                 onMoveUp = { onMoveUp(option.id) },
@@ -787,8 +792,12 @@ private fun OptionsSection(
             Spacer(Modifier.width(4.dp))
             Text("添加选项", style = MaterialTheme.typography.labelLarge)
         }
-        if (!canAdd) {
-            Text("每个项目最多 200 个选项。", style = MaterialTheme.typography.bodySmall, color = Danger)
+        if (limitReached) {
+            Text(
+                text = "每个项目最多 ${OptionManagement.MAX_OPTIONS} 个选项。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Danger,
+            )
         }
         if (disabledOptions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -808,6 +817,7 @@ private fun OptionsSection(
                 OptionRow(
                     option = option,
                     isRestore = true,
+                    busy = busy,
                     canMoveUp = false,
                     canMoveDown = false,
                     onEdit = { onEdit(option) },
@@ -826,6 +836,7 @@ private fun OptionsSection(
 private fun OptionRow(
     option: OptionDraft,
     isRestore: Boolean,
+    busy: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onEdit: () -> Unit,
@@ -852,22 +863,22 @@ private fun OptionRow(
             } else {
                 IconButton(
                     onClick = onMoveUp,
-                    enabled = canMoveUp,
+                    enabled = !busy && canMoveUp,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowUp,
                         contentDescription = "上移选项「${option.label}」",
-                        tint = if (canMoveUp) PrimaryDark else SecondaryText.copy(alpha = 0.35f),
+                        tint = if (!busy && canMoveUp) PrimaryDark else SecondaryText.copy(alpha = 0.35f),
                     )
                 }
                 IconButton(
                     onClick = onMoveDown,
-                    enabled = canMoveDown,
+                    enabled = !busy && canMoveDown,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "下移选项「${option.label}」",
-                        tint = if (canMoveDown) PrimaryDark else SecondaryText.copy(alpha = 0.35f),
+                        tint = if (!busy && canMoveDown) PrimaryDark else SecondaryText.copy(alpha = 0.35f),
                     )
                 }
             }
@@ -878,24 +889,31 @@ private fun OptionRow(
         ) {
             TextButton(
                 onClick = onEdit,
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text("编辑")
             }
             TextButton(
                 onClick = onToggle,
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
                     text = if (isRestore) "恢复" else "停用",
-                    color = if (isRestore) PrimaryDark else SecondaryText,
+                    color = when {
+                        busy -> if (isRestore) PrimaryDark.copy(alpha = 0.38f) else SecondaryText.copy(alpha = 0.38f)
+                        isRestore -> PrimaryDark
+                        else -> SecondaryText
+                    },
                 )
             }
             TextButton(
                 onClick = onDelete,
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text("删除", color = Danger)
+                Text("删除", color = if (busy) Danger.copy(alpha = 0.38f) else Danger)
             }
         }
     }

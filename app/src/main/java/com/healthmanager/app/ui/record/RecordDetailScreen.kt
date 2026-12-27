@@ -2,6 +2,7 @@ package com.healthmanager.app.ui.record
 
 import android.app.Application
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +95,9 @@ data class RecordDetailUiState(
     val items: List<ProjectItemEntity> = emptyList(),
     val values: Map<String, FieldValue> = emptyMap(),
     val effectiveMs: Long = 0L,
+    /** True while a delete request is in flight. */
+    val deleting: Boolean = false,
+    val snackbar: String? = null,
 )
 
 class RecordDetailViewModel(app: Application, private val recordId: String) : AndroidViewModel(app) {
@@ -133,11 +138,28 @@ class RecordDetailViewModel(app: Application, private val recordId: String) : An
     }
 
     fun delete(onDone: () -> Unit) {
+        if (_state.value.deleting) return
+        _state.value = _state.value.copy(deleting = true)
         viewModelScope.launch {
             runCatching { repo.deleteRecord(recordId) }
-                .onSuccess { onDone() }
-                .onFailure { _state.value = _state.value.copy(missing = false) }
+                .onSuccess {
+                    _state.value = _state.value.copy(deleting = false)
+                    onDone()
+                }
+                .onFailure { e ->
+                    // L6: a failed delete must not silently restore the page; keep the record open
+                    // and tell the user why it failed.
+                    _state.value = _state.value.copy(
+                        deleting = false,
+                        missing = false,
+                        snackbar = e.message?.takeIf { it.isNotBlank() } ?: "删除失败，请重试",
+                    )
+                }
         }
+    }
+
+    fun consumeSnackbar() {
+        _state.value = _state.value.copy(snackbar = null)
     }
 }
 
@@ -166,12 +188,22 @@ fun RecordDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     OnResume { vm.refresh() }
 
+    LaunchedEffect(state.snackbar) {
+        state.snackbar?.let {
+            snackbar.showSnackbar(it)
+            vm.consumeSnackbar()
+        }
+    }
+    // Ignore back while a delete is running so its completion cannot pop a different page.
+    val requestBack: () -> Unit = { if (!state.deleting) onBack() }
+    BackHandler(enabled = true) { requestBack() }
+
     if (state.missing && !state.loading) {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = { Text("记录详情") },
-                    navigationIcon = { BackIconButton(onBack) },
+                    navigationIcon = { BackIconButton(requestBack) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFFF8FBFA)),
                 )
             },
@@ -193,7 +225,7 @@ fun RecordDetailScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFFF8FBFA), titleContentColor = MainText),
-                navigationIcon = { BackIconButton(onBack) },
+                navigationIcon = { BackIconButton(requestBack) },
                 title = { Text("记录详情") },
             )
         },
@@ -208,6 +240,7 @@ fun RecordDetailScreen(
                 ) {
                     OutlinedButton(
                         onClick = { confirmDelete = true },
+                        enabled = !state.deleting,
                         modifier = Modifier.weight(1f).height(48.dp),
                         shape = RoundedCornerShape(13.dp),
                         border = BorderStroke(1.dp, Danger),
@@ -218,6 +251,7 @@ fun RecordDetailScreen(
                     }
                     Button(
                         onClick = onEdit,
+                        enabled = !state.deleting,
                         modifier = Modifier.weight(1f).height(48.dp),
                         shape = RoundedCornerShape(13.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Primary),

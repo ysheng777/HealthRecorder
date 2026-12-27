@@ -5,6 +5,7 @@ import com.healthmanager.app.domain.FieldValue
 import com.healthmanager.app.domain.FormIcons
 import com.healthmanager.app.domain.KeyTypes
 import com.healthmanager.app.domain.Naming
+import com.healthmanager.app.domain.OptionManagement
 import com.healthmanager.app.domain.PresetTypes
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets
  * 逻辑与 v1.2 保持一致（单位 1–16 字符合法；1.0.0 旧备份 ≤8 自然合法）；入口 [BackupValidator]
  * 按 `formatVersion` 分派到本对象。v1 备份映射为内部 v2 模型：`keys`→项目、`timeKeyId`→记录时间项目、
  * 单选/多选 `addMode=save`、无类型库/扩展/临时值；用户可见文案统一使用「项目」。
+ * v1 契约只接受基础类型与内置药品明细（`type=extension` 拒绝）；每个项目最多 200 个选项。
  *
  * 分阶段：顶层标识与必填/类型 → 结构、类型、唯一性、引用完整性、静态配置一致性、记录值静态格式、
  * 提醒格式。**不追溯动态业务规则**（当前必填、当前 min/max、文本长度上限、记录时间项目未来限制、
@@ -467,7 +469,8 @@ internal object BackupV1Validator {
         val typeRaw = reqString(obj, "type", loc, ctx)
         val type: String = when {
             typeRaw == null -> ""
-            typeRaw in KeyTypes.ALL -> typeRaw
+            // v1 契约无类型库/扩展项目：只接受基础类型与内置药品明细。
+            typeRaw in KeyTypes.BASE_AND_DRUG -> typeRaw
             else -> {
                 ctx.add("$loc 的 type 非法：『$typeRaw』（应为 number/text/datetime/single_select/multi_select/drug_items 之一）")
                 ""
@@ -549,6 +552,12 @@ internal object BackupV1Validator {
                     ctx.add("$loc 缺少 options 数组（单选/多选项目必须提供，可为空数组）")
                 optionsEl !is JsonArray -> ctx.add("$loc 的 options 必须为数组")
                 else -> {
+                    if (optionsEl.size > OptionManagement.MAX_OPTIONS) {
+                        ctx.add(
+                            "$loc 的选项数量超过上限：每个项目最多 ${OptionManagement.MAX_OPTIONS} 个选项" +
+                                "（当前 ${optionsEl.size} 个）",
+                        )
+                    }
                     val labels = HashSet<String>()
                     optionsEl.forEachIndexed { i, oe ->
                         parseOption(oe, i, loc, ctx, labels)?.let { options.add(it) }

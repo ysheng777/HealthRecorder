@@ -193,6 +193,61 @@ class ExtensionCoreTest {
     }
 
     @Test
+    fun validator_extensionTextMultilineAndControlRules() {
+        val key = dietKey()
+        val items = dishItems()
+
+        fun validate(texts: Map<String, String>) = RecordValidator.validate(
+            RecordDraft(
+                extensionRows = mapOf(
+                    key.id to listOf(
+                        ExtensionRowDraft(
+                            id = "r1", itemId = "item-egg",
+                            numbers = mapOf("f-qty" to "1"), texts = texts,
+                        ),
+                    )
+                )
+            ),
+            listOf(key), emptyList(), emptyList(), now, null, null, items,
+        )
+
+        // 多行文本保留换行并通过校验。
+        val ok = validate(mapOf("f-unit" to "份", "f-note" to "少油\n少盐"))
+        assertTrue(ok.errors.toString(), ok.isValid)
+        val row = (ok.values[key.id] as FieldValue.Extension).rows.single()
+        assertEquals(FieldValue.Text("少油\n少盐"), row.values["f-note"])
+        assertEquals(FieldValue.Text("份"), row.values["f-unit"])
+
+        // 单行文本含换行：提示「不能换行」，而非控制字符。
+        val singleNewline = validate(mapOf("f-unit" to "份\n盒"))
+        assertFalse(singleNewline.isValid)
+        assertTrue(singleNewline.errors.any { it.targetId == "r1" && it.message.contains("「单位」不能换行") })
+        assertFalse(singleNewline.errors.any { it.message.contains("不能包含控制字符") })
+
+        // 单行/多行均拒绝 \t 等其他控制字符。
+        val singleTab = validate(mapOf("f-unit" to "份\t盒"))
+        assertFalse(singleTab.isValid)
+        assertTrue(singleTab.errors.any { it.targetId == "r1" && it.message.contains("「单位」不能包含控制字符") })
+        val multiTab = validate(mapOf("f-note" to "少油\t少盐"))
+        assertFalse(multiTab.isValid)
+        assertTrue(multiTab.errors.any { it.targetId == "r1" && it.message.contains("「备注」不能包含控制字符") })
+
+        // 多行 500 字边界仍生效。
+        val maxOk = validate(mapOf("f-note" to "x".repeat(500)))
+        assertTrue(maxOk.errors.toString(), maxOk.isValid)
+        val tooLong = validate(mapOf("f-note" to "x".repeat(501)))
+        assertFalse(tooLong.isValid)
+        assertTrue(tooLong.errors.any { it.targetId == "r1" && it.message.contains("「备注」最多 500 个字符") })
+
+        // 单行 200 字边界仍生效。
+        val singleMaxOk = validate(mapOf("f-unit" to "x".repeat(200)))
+        assertTrue(singleMaxOk.errors.toString(), singleMaxOk.isValid)
+        val singleTooLong = validate(mapOf("f-unit" to "x".repeat(201)))
+        assertFalse(singleTooLong.isValid)
+        assertTrue(singleTooLong.errors.any { it.targetId == "r1" && it.message.contains("「单位」最多 200 个字符") })
+    }
+
+    @Test
     fun validator_extensionDisabledItemOnlyAllowedForOriginalRow() {
         val key = dietKey()
         val items = dishItems()
@@ -287,7 +342,103 @@ class ExtensionCoreTest {
         assertTrue(search.contains("清炒时蔬"))
         assertTrue(search.contains("少油"))
         assertTrue(search.contains("紫菜蛋花汤"))
+        assertFalse(search.contains("已停用"))
+        assertFalse(search.contains("item-egg"))
+        assertFalse(search.contains("item-soup"))
         assertFalse(search.contains("菜品明细"))
+    }
+
+    @Test
+    fun recordFormat_extensionSearchOmitsUnitsMarkersAndIds() {
+        val fields = listOf(
+            ExtensionField("f-name", "名称", ExtensionKinds.DICTIONARY, required = true),
+            ExtensionField("f-qty", "数量", ExtensionKinds.NUMBER, unit = "克", required = true),
+            ExtensionField("f-note", "备注", ExtensionKinds.TEXT, multiline = true),
+            ExtensionField(
+                "f-state", "状态", ExtensionKinds.SINGLE_SELECT,
+                options = listOf(ExtensionOption("s-fresh", "新鲜"), ExtensionOption("s-old", "过期")),
+            ),
+            ExtensionField(
+                "f-tags", "标签", ExtensionKinds.MULTI_SELECT,
+                options = listOf(ExtensionOption("t-oil", "少油"), ExtensionOption("t-salt", "少盐")),
+            ),
+        )
+        val snapshot = ExtensionSnapshot(
+            typeId = "type-meal-01",
+            typeName = "备餐明细",
+            typeVersion = 2,
+            variableRows = true,
+            fields = fields,
+            addMode = "temp",
+        )
+        val key = KeyEntity(
+            id = "k-meal",
+            formId = "form-meal",
+            name = "备餐明细",
+            type = KeyTypes.EXTENSION,
+            addMode = "temp",
+            extensionJson = ExtensionCodec.encodeSnapshot(snapshot),
+        )
+        val items = listOf(
+            ProjectItemEntity("item-egg", "k-meal", "番茄炒蛋", position = 0),
+            ProjectItemEntity("item-soup", "k-meal", "紫菜蛋花汤", disabled = true, position = 1),
+        )
+        val values = mapOf(
+            key.id to FieldValue.Extension(
+                listOf(
+                    ExtensionRowValue(
+                        itemId = "item-egg",
+                        values = linkedMapOf(
+                            "f-qty" to FieldValue.Num(2.0),
+                            "f-state" to FieldValue.Single("s-old"),
+                            "f-tags" to FieldValue.Multi(listOf("t-salt", "t-oil")),
+                        ),
+                    ),
+                    ExtensionRowValue(
+                        itemName = "清炒时蔬",
+                        values = linkedMapOf(
+                            "f-qty" to FieldValue.Num(1.0),
+                            "f-note" to FieldValue.Text("少油\n少盐"),
+                        ),
+                    ),
+                    ExtensionRowValue(
+                        itemId = "item-soup",
+                        values = linkedMapOf("f-qty" to FieldValue.Num(1.0)),
+                    ),
+                )
+            )
+        )
+        val record = RecordEntity("rec-meal", "form-meal", RecordValues.encode(values), now, now)
+        val search = RecordFormat.searchText(record, listOf(key), null, emptyList(), emptyList(), items)
+
+        // 字典名称：保存项、仅本次、已停用都按名称参与；不带停用/仅本次标记。
+        assertTrue(search.contains("番茄炒蛋"))
+        assertTrue(search.contains("清炒时蔬"))
+        assertTrue(search.contains("紫菜蛋花汤"))
+        assertFalse(search.contains("已停用"))
+        assertFalse(search.contains("仅本次"))
+        // 数字只按规范值匹配，单位不参与；文本保留换行片段；子选项按名称且按选项顺序。
+        assertTrue(search.contains("2"))
+        assertFalse(search.contains("克"))
+        assertFalse(search.contains("2 克"))
+        assertTrue(search.contains("少油\n少盐"))
+        assertTrue(search.contains("少油、少盐"))
+        assertTrue(search.contains("过期"))
+        assertFalse(search.contains("新鲜"))
+        // 内部 ID、字段/项目/类型名称不参与。
+        assertFalse(search.contains("item-egg"))
+        assertFalse(search.contains("item-soup"))
+        assertFalse(search.contains("s-old"))
+        assertFalse(search.contains("t-oil"))
+        assertFalse(search.contains("f-qty"))
+        assertFalse(search.contains("备餐明细"))
+        assertFalse(search.contains("数量"))
+
+        // 展示摘要口径不变：数字仍带单位、停用条目仍带标注。
+        val rows = (RecordValues.decode(record.valuesJson, listOf(key))[key.id] as FieldValue.Extension).rows
+        val summary = RecordFormat.formatExtensionSummary(key, rows, items, markDisabled = true)
+        assertTrue(summary.contains("2 克"))
+        assertTrue(summary.contains("紫菜蛋花汤（已停用）"))
     }
 
     @Test
@@ -313,7 +464,10 @@ class ExtensionCoreTest {
             note.id to FieldValue.Text("午餐后散步"),
         )
         val record = RecordEntity("rec-1", form.id, RecordValues.encode(values), now, now)
-        val doc = RecordDocumentBuilder.build(form, record, keys, emptyList(), emptyList(), items)
+        val options = listOf(
+            OptionEntity("opt-light", "proj-taste", "清淡", position = 0),
+        )
+        val doc = RecordDocumentBuilder.build(form, record, keys, options, emptyList(), items)
         assertEquals("rec-1", doc["recordId"]!!.jsonPrimitive.content)
         assertEquals("form-diet", doc["formId"]!!.jsonPrimitive.content)
         assertTrue(doc["drugDetailProjectId"] is kotlinx.serialization.json.JsonNull)
@@ -340,5 +494,53 @@ class ExtensionCoreTest {
         val tasteValue = fields["proj-taste"]!!.jsonArray
         assertEquals("opt-light", tasteValue[0].jsonPrimitive.content)
         assertEquals("少辣", tasteValue[1].jsonObject["label"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun recordDocumentBuilder_multiFollowsCurrentOptionsOrderFiltersUnknownAndKeepsTempsLast() {
+        val form = FormEntity("form-multi", "多选记录", "form", null, "proj-time", 0, now, now)
+        val time = KeyEntity("proj-time", "form-multi", "记录时间", KeyTypes.DATETIME, required = true)
+        val taste = KeyEntity("proj-taste", "form-multi", "口味", KeyTypes.MULTI_SELECT, addMode = "temp")
+        val other = KeyEntity("proj-other", "form-multi", "其他", KeyTypes.MULTI_SELECT)
+        val gone = KeyEntity("proj-gone", "form-multi", "已删选项", KeyTypes.MULTI_SELECT)
+        val keys = listOf(time, taste, other, gone)
+        val options = listOf(
+            OptionEntity("opt-light", "proj-taste", "清淡", position = 0),
+            OptionEntity("opt-oil", "proj-taste", "少油", position = 1),
+            OptionEntity("opt-spicy", "proj-taste", "微辣", position = 2),
+        OptionEntity("opt-foreign", "proj-other", "其他项目选项", position = 0),
+        )
+        val values = linkedMapOf(
+            time.id to FieldValue.DateTime("2026-12-26T12:30:00+08:00"),
+        // 存储为旧顺序/乱序，并混入不存在 ID 与其他项目的选项 ID。
+            taste.id to FieldValue.Multi(
+                listOf("opt-spicy", "opt-foreign", "opt-missing", "opt-light"),
+                listOf("少辣", "少盐"),
+            ),
+            other.id to FieldValue.Multi(listOf("opt-foreign")),
+            gone.id to FieldValue.Multi(listOf("opt-gone")),
+        )
+        val record = RecordEntity("rec-multi", form.id, RecordValues.encode(values), now, now)
+        val doc = RecordDocumentBuilder.build(form, record, keys, options, emptyList(), emptyList())
+        val fields = doc["fields"]!!.jsonObject
+
+        // 保存项按当前选项顺序规整，未知保存项被过滤，临时项按原顺序追加在后。
+        val tasteValue = fields["proj-taste"]!!.jsonArray
+        assertEquals(4, tasteValue.size)
+        assertEquals("opt-light", tasteValue[0].jsonPrimitive.content)
+        assertEquals("opt-spicy", tasteValue[1].jsonPrimitive.content)
+        assertEquals("少辣", tasteValue[2].jsonObject["label"]!!.jsonPrimitive.content)
+        assertEquals("少盐", tasteValue[3].jsonObject["label"]!!.jsonPrimitive.content)
+        val tasteRaw = tasteValue.joinToString(",") { it.toString() }
+        assertFalse(tasteRaw.contains("opt-missing"))
+        assertFalse(tasteRaw.contains("opt-foreign"))
+
+        // 属于本项目的选项 ID 正常保留。
+        val otherValue = fields["proj-other"]!!.jsonArray
+        assertEquals(1, otherValue.size)
+        assertEquals("opt-foreign", otherValue[0].jsonPrimitive.content)
+
+        // 规整后无有效值的多选项目与备份一致，不写入 fields。
+        assertFalse(fields.containsKey("proj-gone"))
     }
 }

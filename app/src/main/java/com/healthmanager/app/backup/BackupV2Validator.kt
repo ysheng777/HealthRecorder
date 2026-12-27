@@ -11,6 +11,7 @@ import com.healthmanager.app.domain.FieldValue
 import com.healthmanager.app.domain.FormIcons
 import com.healthmanager.app.domain.KeyTypes
 import com.healthmanager.app.domain.Naming
+import com.healthmanager.app.domain.OptionManagement
 import com.healthmanager.app.domain.PresetTypes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -26,7 +27,7 @@ import java.math.BigDecimal
  * - 结构/类型/必填字段；ID 唯一性作用域（全局：表单/项目/顶层选项/项目字典条目/记录/提醒/药品/组合/扩展类型；
  *   容器内：类型库与项目快照的字段/子选项；引用：记录值仅引用所属项目的选项/字典条目/快照字段）；
  * - 名称/标签长度与唯一性（英文不区分大小写）、保留名；字典字段 ≤1；子选项 1–20；类型 ≤50；
- *   项目字典条目 0–200；数字单位/范围；`addMode` 枚举与适用性；记录值类型；引用完整；
+ *   项目选项 0–200；项目字典条目 0–200；数字单位/范围；`addMode` 枚举与适用性；记录值类型；引用完整；
  *   数字全局范围与最多 2 位小数；日期时间 ISO 8601 带偏移；多选非空不重复并规整；
  *   药品行规则；扩展行结构/行数/固定行/`itemId` 与 `itemName` 互斥与引用/子字段值；
  *   空行忽略与空值省略；每表单最多 1 个药品明细项目；含记录表单至少 1 个非记录时间项目；
@@ -892,40 +893,48 @@ internal object BackupV2Validator {
                 ctx.add("$loc 的 options 必须为数组")
                 return
             }
-            else -> el.forEachIndexed { index, oe ->
-                val fallback = "$loc 的第 ${index + 1} 个选项"
-                val o = oe as? JsonObject ?: run { ctx.add("$fallback 必须为对象"); return@forEachIndexed }
-                var oid: String? = null
-                if (!o.containsKey("id")) {
-                    ctx.add("$fallback 缺少 id 字段")
-                } else {
-                    val raw = o["id"].stringLiteral()
-                    when {
-                        raw == null -> ctx.add("$fallback 的 id 必须为非空字符串")
-                        raw.isEmpty() -> ctx.add("$fallback 的 id 不能为空")
-                        !ids.add(raw) -> ctx.add("$loc 的选项 ID『$raw』重复：同一项目内选项 ID 必须唯一")
-                        !ctx.globalIds.add(raw) ->
-                            ctx.add("ID 重复：『$raw』（$fallback）；同一备份内表单、项目、选项、项目字典条目、记录、提醒、药品、组合、扩展类型的 ID 必须全局唯一")
-                        else -> oid = raw
-                    }
+            else -> {
+                if (el.size > OptionManagement.MAX_OPTIONS) {
+                    ctx.add(
+                        "$loc 的选项数量超过上限：每个项目最多 ${OptionManagement.MAX_OPTIONS} 个选项" +
+                            "（当前 ${el.size} 个）",
+                    )
                 }
-                var label: String? = null
-                val rawLabel = reqString(o, "label", fallback, ctx)
-                if (rawLabel != null) {
-                    val trimmed = rawLabel.trim()
-                    when {
-                        Naming.hasControlChars(rawLabel) -> ctx.add("$fallback 的选项名称不能包含换行或控制字符")
-                        trimmed.isEmpty() -> ctx.add("$fallback 的选项名称不能为空")
-                        trimmed.length > 20 -> ctx.add("$fallback 的选项名称超过 20 个字符")
-                        !labels.add(Naming.normalizeNameKey(trimmed)) ->
-                            ctx.add("$loc 的选项名称『$trimmed』重复：同一项目内选项名称必须唯一（含已停用选项，英文不区分大小写）")
-                        else -> label = trimmed
+                el.forEachIndexed { index, oe ->
+                    val fallback = "$loc 的第 ${index + 1} 个选项"
+                    val o = oe as? JsonObject ?: run { ctx.add("$fallback 必须为对象"); return@forEachIndexed }
+                    var oid: String? = null
+                    if (!o.containsKey("id")) {
+                        ctx.add("$fallback 缺少 id 字段")
+                    } else {
+                        val raw = o["id"].stringLiteral()
+                        when {
+                            raw == null -> ctx.add("$fallback 的 id 必须为非空字符串")
+                            raw.isEmpty() -> ctx.add("$fallback 的 id 不能为空")
+                            !ids.add(raw) -> ctx.add("$loc 的选项 ID『$raw』重复：同一项目内选项 ID 必须唯一")
+                            !ctx.globalIds.add(raw) ->
+                                ctx.add("ID 重复：『$raw』（$fallback）；同一备份内表单、项目、选项、项目字典条目、记录、提醒、药品、组合、扩展类型的 ID 必须全局唯一")
+                            else -> oid = raw
+                        }
                     }
+                    var label: String? = null
+                    val rawLabel = reqString(o, "label", fallback, ctx)
+                    if (rawLabel != null) {
+                        val trimmed = rawLabel.trim()
+                        when {
+                            Naming.hasControlChars(rawLabel) -> ctx.add("$fallback 的选项名称不能包含换行或控制字符")
+                            trimmed.isEmpty() -> ctx.add("$fallback 的选项名称不能为空")
+                            trimmed.length > 20 -> ctx.add("$fallback 的选项名称超过 20 个字符")
+                            !labels.add(Naming.normalizeNameKey(trimmed)) ->
+                                ctx.add("$loc 的选项名称『$trimmed』重复：同一项目内选项名称必须唯一（含已停用选项，英文不区分大小写）")
+                            else -> label = trimmed
+                        }
+                    }
+                    val oloc = if (label != null) "$loc 的选项『$label』" else fallback
+                    checkInapplicable(o, OPTION_FIELDS, oloc, ctx)
+                    val disabled = optBool(o, "disabled", oloc, ctx, default = false)
+                    if (oid != null && label != null) out.add(BackupOption(id = oid, label = label, disabled = disabled))
                 }
-                val oloc = if (label != null) "$loc 的选项『$label』" else fallback
-                checkInapplicable(o, OPTION_FIELDS, oloc, ctx)
-                val disabled = optBool(o, "disabled", oloc, ctx, default = false)
-                if (oid != null && label != null) out.add(BackupOption(id = oid, label = label, disabled = disabled))
             }
         }
     }
