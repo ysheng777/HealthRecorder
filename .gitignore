@@ -1,0 +1,17 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+**/build/
+local.properties
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local release signing material (keep private; see 项目说明.md「3.2 产物与签名」)
+keystore.properties
+keystore/
+
+# Built APKs are published as GitHub Release assets (not stored in Git; checksums stay in dist/)
+dist/*.apk
