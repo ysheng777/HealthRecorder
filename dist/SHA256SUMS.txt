@@ -8,3 +8,5 @@ d0f4dfdc49ae914bfadf328a4bcde38a4b4c6f00e6d3176579b028749cd26da2  HealthRecorder
 00fac3cb7998f50378dab5a74ea83a1d2541fefb57b71d83d76f73f87e819fb4  HealthRecorder-v1.1.2-debug.apk
 8507bf87c8551c5c311312c8ee607cae07db075265e99464174e822c3116f2ff  HealthRecorder-v1.2.0-release.apk
 a2280abb6f5b9c3cf4c1a0db3724f2333f9d88f6aef63864c3b2812f0196d20c  HealthRecorder-v1.2.0-debug.apk
+eb4c1dc15d491bb24dbe0bf5943981815ef5c0f42694408cba6672a74f71d566  HealthRecorder-v1.3.0-release.apk
+26cdea26a99a395ff8fea0ec949ca307108e8cf5e0c37696343089511f8304d3  HealthRecorder-v1.3.0-debug.apk

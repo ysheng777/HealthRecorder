@@ -284,6 +284,8 @@ internal fun NumericTrendCard(
             )
         } else {
             Spacer(Modifier.height(8.dp))
+            NumericAverageSummary(trend)
+            Spacer(Modifier.height(6.dp))
             NumericChartCanvas(
                 trend = trend,
                 selectedRecordId = selectedRecordId,
@@ -317,6 +319,60 @@ private fun numericSummary(trend: NumericTrend, title: String, range: TrendRange
     }
     val tail = if (latest.isEmpty()) "" else "，${latest.joinToString("，")}"
     return "${range.label}${title}，纳入 ${trend.includedRecordCount} 个数据点$tail"
+}
+
+/**
+ * 数值趋势平均值摘要（PRD v1.5）：
+ * 只展示当前所选指标（1–2 项，顺序与图例一致），每项显示「{指标名}平均值」+ 数值/单位；
+ * 某指标当前范围无数据点时显示「—」；整体无数据时由上层空态处理，不显示本卡。
+ */
+@Composable
+private fun NumericAverageSummary(trend: NumericTrend) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFF7FBFA),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = "平均值",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MainText,
+            )
+            Text(
+                text = "按当前范围与所选指标计算",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = SecondaryText,
+            )
+            Spacer(Modifier.height(6.dp))
+            trend.series.forEach { series ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(seriesColor(series.colorIndex)))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${series.name}平均值",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                        color = MainText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    val average = series.average
+                    Text(
+                        text = average?.let { formatValueWithUnit(it, series.unit) } ?: "—",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                        color = if (average == null) SecondaryText else MainText,
+                        maxLines = 2,
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

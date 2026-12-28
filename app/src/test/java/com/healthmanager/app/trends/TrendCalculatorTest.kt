@@ -14,6 +14,7 @@ import com.healthmanager.app.domain.ExtensionKinds
 import com.healthmanager.app.domain.ExtensionOption
 import com.healthmanager.app.domain.ExtensionRowValue
 import com.healthmanager.app.domain.ExtensionSnapshot
+import com.healthmanager.app.domain.FieldRules
 import com.healthmanager.app.domain.FieldValue
 import com.healthmanager.app.domain.KeyTypes
 import com.healthmanager.app.domain.PresetTypes
@@ -727,6 +728,123 @@ class TrendCalculatorTest {
         assertFalse(emptyAll.hasData)
     }
 
+    // ------------------------------------------------------------------
+    // Numeric trend averages (PRD v1.5)
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `numeric trend averages each selected metric independently and skips missing values`() {
+        val records = listOf(
+            dateRec("r1", LocalDate.of(2026, 12, 20), extra = numericExtra(high = 120.0, low = 80.0)),
+            dateRec("r2", LocalDate.of(2026, 12, 21), extra = numericExtra(high = 125.0, low = 82.0)),
+            dateRec("r3", LocalDate.of(2026, 12, 22), extra = numericExtra(high = 130.0)),
+            dateRec("r4", LocalDate.of(2026, 12, 23), extra = numericExtra(low = 85.0)),
+            dateRec("r5", LocalDate.of(2026, 11, 1), extra = numericExtra(high = 999.0)), // outside 近30天
+            dateRec("r6", LocalDate.of(2026, 12, 24), extra = mapOf("note" to FieldValue.Text("x"))),
+        )
+        val keys = listOf(timeKey, highKey, lowKey, pulseKey, key("note", "备注", KeyTypes.TEXT, position = 4))
+        val sc = scope(records, keys)
+
+        val both = TrendCalculator.numericTrend(sc, TrendRange.LAST_30, listOf("high", "low"))
+        assertEquals(4, both.includedRecordCount) // r1,r2,r3,r4
+        assertEquals(6, both.includedPointCount)
+        assertEquals(2, both.series.size)
+        val high = both.series.first { it.keyId == "high" }
+        val low = both.series.first { it.keyId == "low" }
+        assertEquals(listOf(120.0, 125.0, 130.0), high.points.map { it.value })
+        assertEquals(listOf(80.0, 82.0, 85.0), low.points.map { it.value })
+        assertEquals(125.0, high.average!!, 1e-9) // 375 / 3，不因 r4 缺高压而改变分母
+        assertEquals(82.33, low.average!!, 1e-9) // 247 / 3 = 82.333... -> HALF_UP 82.33
+        assertEquals("125", FieldRules.formatNumber(high.average!!))
+        assertEquals("82.33", FieldRules.formatNumber(low.average!!))
+
+        // 全部范围：r5 的 999 进入高压平均；低压不受影响。
+        val all = TrendCalculator.numericTrend(sc, TrendRange.ALL, listOf("high", "low"))
+        assertEquals(343.5, all.series.first { it.keyId == "high" }.average!!, 1e-9)
+        assertEquals(82.33, all.series.first { it.keyId == "low" }.average!!, 1e-9)
+
+        // 只选高压 / 只选低压：只返回所选指标及其平均。
+        val highOnly = TrendCalculator.numericTrend(sc, TrendRange.LAST_30, listOf("high"))
+        assertEquals(listOf("high"), highOnly.series.map { it.keyId })
+        assertEquals(125.0, highOnly.series.single().average!!, 1e-9)
+        val lowOnly = TrendCalculator.numericTrend(sc, TrendRange.LAST_30, listOf("low"))
+        assertEquals(listOf("low"), lowOnly.series.map { it.keyId })
+        assertEquals(82.33, lowOnly.series.single().average!!, 1e-9)
+
+        // 选中但范围内无值的同单位指标：保留 series，但平均值为 null；高压正常。
+        val emptyKey = key("empty", "空指标", KeyTypes.NUMBER, unit = "mmHg", position = 5)
+        val scWithEmpty = scope(records, listOf(timeKey, highKey, lowKey, emptyKey))
+        val highAndEmpty = TrendCalculator.numericTrend(scWithEmpty, TrendRange.LAST_30, listOf("high", "empty"))
+        assertEquals(listOf("high", "empty"), highAndEmpty.series.map { it.keyId })
+        assertEquals(125.0, highAndEmpty.series.first { it.keyId == "high" }.average!!, 1e-9)
+        assertNull(highAndEmpty.series.first { it.keyId == "empty" }.average)
+        assertTrue(highAndEmpty.series.first { it.keyId == "empty" }.points.isEmpty())
+        assertTrue(highAndEmpty.hasData)
+    }
+
+    @Test
+    fun `numeric trend average rounds half up to two decimals and formats zero negative and integers`() {
+        fun averageFor(vararg values: Double): Double? {
+            val vKey = key("v", "体重", KeyTypes.NUMBER, unit = "kg", position = 1)
+            val recs = values.mapIndexed { index, value ->
+                dateRec("r$index", LocalDate.of(2026, 12, 20 + index), extra = mapOf("v" to FieldValue.Num(value)))
+            }
+            val trend = TrendCalculator.numericTrend(scope(recs, listOf(timeKey, vKey)), TrendRange.LAST_30, listOf("v"))
+            return trend.series.single().average
+        }
+
+        // 体重示例：62、63、64 -> 63；去尾零显示为 63。
+        val weight = averageFor(62.0, 63.0, 64.0)!!
+        assertEquals(63.0, weight, 1e-9)
+        assertEquals("63", FieldRules.formatNumber(weight))
+
+        // (1.00 + 1.01) / 2 = 1.005 -> HALF_UP 1.01（先求和后舍入）。
+        val halfUp = averageFor(1.00, 1.01)!!
+        assertEquals(1.01, halfUp, 1e-9)
+        assertEquals("1.01", FieldRules.formatNumber(halfUp))
+
+        // 0 与 1 的平均为 0.5；不把 0 当作缺失。
+        val half = averageFor(0.0, 1.0)!!
+        assertEquals(0.5, half, 1e-9)
+        assertEquals("0.5", FieldRules.formatNumber(half))
+
+        // 负数平均保留负号；整数平均不带 .0；单点平均等于该点。
+        assertEquals(-2.0, averageFor(-1.5, -2.5)!!, 1e-9)
+        assertEquals("-2", FieldRules.formatNumber(averageFor(-1.5, -2.5)!!))
+        assertEquals("70.5", FieldRules.formatNumber(averageFor(70.0, 71.0)!!))
+        assertEquals("70", FieldRules.formatNumber(averageFor(70.0)!!))
+    }
+
+    @Test
+    fun `numeric trend average is null for metrics without points and for empty selections`() {
+        val records = listOf(
+            dateRec("r1", LocalDate.of(2026, 12, 20), extra = numericExtra(high = 128.0)),
+            dateRec("r2", LocalDate.of(2026, 12, 21), extra = numericExtra(high = 126.0)),
+        )
+        val sc = scope(records, listOf(timeKey, highKey, lowKey))
+
+        // 选中的低压值没有任何点：高压正常、低压为 null。
+        val highLow = TrendCalculator.numericTrend(sc, TrendRange.LAST_30, listOf("high", "low"))
+        assertEquals(127.0, highLow.series.first { it.keyId == "high" }.average!!, 1e-9)
+        assertNull(highLow.series.first { it.keyId == "low" }.average)
+        assertTrue(highLow.hasData)
+
+        // 完全没有数值的选中指标：hasData=false，两个 average 都必须是 null，不显示 0。
+        val noNumeric = scope(
+            listOf(dateRec("r1", LocalDate.of(2026, 12, 20), extra = mapOf("note" to FieldValue.Text("x")))),
+            listOf(timeKey, highKey, lowKey, key("note", "备注", KeyTypes.TEXT, position = 3)),
+        )
+        val emptyTrend = TrendCalculator.numericTrend(noNumeric, TrendRange.LAST_30, listOf("high", "low"))
+        assertFalse(emptyTrend.hasData)
+        assertEquals(2, emptyTrend.series.size)
+        assertTrue(emptyTrend.series.all { it.average == null })
+
+        // 空选择：不返回 series，也不产生平均。
+        val none = TrendCalculator.numericTrend(sc, TrendRange.LAST_30, emptyList())
+        assertFalse(none.hasData)
+        assertTrue(none.series.isEmpty())
+    }
+
     @Test
     fun `y axis scale uses nice ticks margins and formatting`() {
         val scale = TrendCalculator.axisScale(listOf(82.0, 128.0))!!
@@ -780,7 +898,7 @@ class TrendCalculatorTest {
             option("o2", "一般", 1, disabled = true),
             option("o3", "较差", 2),
             option("o4", "未使用", 3),
-            option("ox", "其他键的选项", 0, keyId = "other"),
+        option("ox", "其他项目的选项", 0, keyId = "other"),
         )
         val records = listOf(
             dateRec("r1", LocalDate.of(2026, 12, 20), extra = mapOf("sel" to FieldValue.Single("o1"))),

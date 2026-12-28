@@ -143,6 +143,12 @@ object TrendCalculator {
         /** 0 = coral (first selected metric), 1 = blue (second selected metric); UI maps the color. */
         val colorIndex: Int,
         val points: List<TrendPoint>,
+        /**
+         * 当前时间范围内该指标全部数据点的算术平均值（PRD v1.5）：
+         * 对原始点值求和后四舍五入到最多 2 位小数（HALF_UP）；无数据点时为 null。
+         * 只统计 [points]（与折线/图例/数据点完全同一口径），不补 0、不加权、不按日期去重。
+         */
+        val average: Double? = null,
     )
 
     data class AxisScale(
@@ -343,6 +349,8 @@ object TrendCalculator {
      * key (empty units match each other). Missing values are skipped per series without
      * dropping the other series; a record counts as included when at least one selected
      * metric has a value. Records are ordered by effective time, then creation time.
+     * Each series also carries its arithmetic average over its own in-range points
+     * (PRD v1.5; rounded to 2 decimals, null when the metric has no points).
      */
     fun numericTrend(scope: TrendScope, range: TrendRange, selectedKeyIds: List<String>): NumericTrend {
         val scan = scan(scope, range)
@@ -387,12 +395,14 @@ object TrendCalculator {
         }
 
         val series = selected.mapIndexed { index, key ->
+            val points = pointsByKey.getValue(key.id).toList()
             NumericSeries(
                 keyId = key.id,
                 name = key.name,
                 unit = normalizedUnit(key),
                 colorIndex = index,
-                points = pointsByKey.getValue(key.id).toList(),
+                points = points,
+                average = numericAverage(points),
             )
         }
         val unit = normalizedUnit(selected.first())
@@ -431,6 +441,17 @@ object TrendCalculator {
             unit = unit,
             hasData = true,
         )
+    }
+
+    /**
+     * 单个指标的算术平均值（PRD v1.5）：
+     * 用 [BigDecimal] 对原始点值精确求和，再四舍五入到最多 2 位小数（HALF_UP）。
+     * 无数据点返回 null；不补 0、不加权、不按日期去重；与 [NumericSeries.points] 完全对应。
+     */
+    internal fun numericAverage(points: List<TrendPoint>): Double? {
+        if (points.isEmpty()) return null
+        val sum = points.fold(BigDecimal.ZERO) { acc, point -> acc.add(BigDecimal.valueOf(point.value)) }
+        return sum.divide(BigDecimal.valueOf(points.size.toLong()), 2, RoundingMode.HALF_UP).toDouble()
     }
 
     fun xAxisLabelModeForSpan(spanMs: Long): XAxisLabelMode =
