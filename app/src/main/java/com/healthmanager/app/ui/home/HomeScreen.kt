@@ -255,7 +255,7 @@ fun HomeScreen(
                         Column {
                             Text("数据只保存在这台手机里", style = MaterialTheme.typography.labelMedium, color = PrimaryDark)
                             Text(
-                                "无需账号、不申请联网权限；卸载前请到『设置』导出备份",
+                                "无需账号；仅手动检查更新时联网；卸载前请到『设置』导出备份",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SecondaryText,
                             )

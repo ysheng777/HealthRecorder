@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider 只暴露应用私有缓存目录下的 updates/ 子目录；
+    更新安装包下载到 cacheDir/updates/，系统安装器通过只读 content:// URI 读取。
+    不暴露外部存储、数据库、备份或其他应用私有文件。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="updates"
+        path="updates/" />
+</paths>

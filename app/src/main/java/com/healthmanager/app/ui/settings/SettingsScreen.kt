@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,6 +82,7 @@ import com.healthmanager.app.backup.ImportSession
 import com.healthmanager.app.data.HealthRepository
 import com.healthmanager.app.data.RestorePresetResult
 import com.healthmanager.app.domain.TimeUtils
+import com.healthmanager.app.update.UpdateLogic
 import com.healthmanager.app.ui.components.OnResume
 import com.healthmanager.app.ui.theme.CardBg
 import com.healthmanager.app.ui.theme.Danger
@@ -185,6 +187,7 @@ fun SettingsScreen(
     onOpenForm: (String) -> Unit,
     onGoHome: () -> Unit,
     onPrivacy: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onOpenTypes: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -338,6 +341,13 @@ fun SettingsScreen(
             item {
                 SettingSection("关于") {
                     SettingRow(
+                        icon = Icons.Filled.SystemUpdate,
+                        title = "检查更新",
+                        subtitle = "当前版本 V${UpdateLogic.currentVersionFor(BuildConfig.VERSION_NAME)} · 手动检查 GitHub 最新正式版",
+                        onClick = onOpenUpdate,
+                    )
+                    SettingDivider()
+                    SettingRow(
                         icon = Icons.Filled.Lock,
                         title = "隐私与数据说明",
                         subtitle = "本地存储、权限、明文备份、无应用锁、免责声明",
@@ -359,7 +369,7 @@ fun SettingsScreen(
             }
             item {
                 Text(
-                    "数据仅保存在本机；卸载或清除数据前，请先导出备份。导出到云盘/同步目录或分享文件后，文件将由相应服务存储，可能离开本机。",
+                    "健康数据仅保存在本机，仅手动检查更新时联网；卸载或清除数据前，请先导出备份。导出到云盘/同步目录或分享文件后，文件将由相应服务存储，可能离开本机。",
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),

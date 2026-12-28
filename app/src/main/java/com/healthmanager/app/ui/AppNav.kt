@@ -54,6 +54,7 @@ import com.healthmanager.app.ui.reminders.ReminderEditScreen
 import com.healthmanager.app.ui.reminders.RemindersScreen
 import com.healthmanager.app.ui.settings.PrivacyScreen
 import com.healthmanager.app.ui.settings.SettingsScreen
+import com.healthmanager.app.ui.settings.UpdateScreen
 import com.healthmanager.app.ui.theme.Primary
 import com.healthmanager.app.ui.theme.PrimarySoft
 import com.healthmanager.app.ui.theme.SecondaryText
@@ -216,10 +217,12 @@ fun AppNav() {
                         }
                     },
                     onPrivacy = { nav.navigate("privacy") },
+                    onOpenUpdate = { nav.navigate("update") },
                     onOpenTypes = { nav.navigate("types") },
                 )
             }
             composable("privacy") { PrivacyScreen(onBack = { nav.popBackStack() }) }
+            composable("update") { UpdateScreen(onBack = { nav.popBackStack() }) }
 
             composable(
                 route = "form-edit?formId={formId}",
